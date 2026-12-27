@@ -15,8 +15,8 @@ android {
         applicationId = "inc.fun.joyride.gemini"
         minSdk = 33
         targetSdk = 37
-        versionCode = 30
-        versionName = "0.2.1-gemini"
+        versionCode = 31
+        versionName = "0.2.2-gemini"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -27,13 +27,16 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    val releaseStore = providers.environmentVariable("SKYDROID_STORE").orNull
-    if (releaseStore != null) {
+    val releaseStore = providers.environmentVariable("JOYRIDE_KEYSTORE").orNull
+    val releasePassword = providers.environmentVariable("JOYRIDE_KEYSTORE_PASSWORD").orNull
+    val hasReleaseSigning = releaseStore != null && releasePassword != null
+    if (hasReleaseSigning) {
         signingConfigs.create("prototype") {
-            storeFile = file(releaseStore)
-            storePassword = providers.environmentVariable("SKYDROID_PASSWORD").get()
-            keyAlias = "skydroid"
-            keyPassword = storePassword
+            storeFile = file(releaseStore!!)
+            storePassword = releasePassword
+            keyAlias = "joyride"
+            keyPassword = releasePassword
+            storeType = "PKCS12"
         }
     }
     buildTypes {
@@ -41,7 +44,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (releaseStore != null) signingConfig = signingConfigs.getByName("prototype") else signingConfig = signingConfigs.getByName("debug")
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("prototype") else signingConfig = signingConfigs.getByName("debug")
         }
         debug { applicationIdSuffix = ".debug" }
     }
