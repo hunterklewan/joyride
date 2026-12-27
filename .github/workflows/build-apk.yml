@@ -1,0 +1,88 @@
+name: Build Joyride Gemini APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - README.md
+      - "**/*.md"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android platform and build tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-37" "build-tools;36.0.0" \
+            || sdkmanager "platform-tools" "platforms;android-37" "build-tools;37.0.0"
+
+      - name: Build release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Package APK and checksum
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/Joyride-Gemini-0.2.0-arm64.apk
+          (cd dist && sha256sum Joyride-Gemini-0.2.0-arm64.apk > Joyride-Gemini-0.2.0-arm64.apk.sha256)
+          (cd dist && sha256sum -c Joyride-Gemini-0.2.0-arm64.apk.sha256)
+          ls -lh dist
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Joyride-Gemini-APK
+          path: dist/*
+
+      - name: Publish GitHub release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/notes.md"
+          cat > "$notes" <<'EOF'
+          ## Joyride Gemini 0.2.0
+
+          แอป Joyride เวอร์ชัน Gemini + Shizuku:
+          - ใช้ Gemini API key ของผู้ใช้ (ค่าเริ่มต้นโมเดล Gemini 4 Lite `gemini-4-flash-lite`)
+          - พูดคุยด้วยเสียงภาษาไทย/อังกฤษ: SpeechRecognizer ฟังคำสั่ง + TextToSpeech พูดตอบ
+          - ทำงานผ่าน Shizuku เท่านั้น: `screencap` จับภาพหน้าจอและ `input` แตะ/ปัด/พิมพ์/กดปุ่ม โดยไม่ต้องอนุญาต MediaProjection หรือ Accessibility
+          - กรอกคีย์และกดอนุญาต Shizuku ครั้งเดียว; แอปขอสิทธิ์ไมค์/การแจ้งเตือน/วาดทับหน้าจอให้เองผ่าน Shizuku
+
+          ### ติดตั้ง
+          - ไฟล์ `Joyride-Gemini-0.2.0-arm64.apk` เซ็นด้วย debug key ของ CI
+          - package id `inc.fun.joyride.gemini` จึงติดตั้งคู่กับ Joyride เดิมได้
+          - ต้องมีแอป Shizuku และเปิดบริการ Shizuku ก่อนกดเริ่มใช้งาน
+          - ต้องมี Gemini API key จาก Google AI Studio
+
+          ### หมายเหตุ
+          - ตรวจสอบ `sha256sum -c Joyride-Gemini-0.2.0-arm64.apk.sha256` ก่อนติดตั้ง
+          - หาก Google ใช้ชื่อโมเดล Lite อื่น สามารถแก้ชื่อโมเดลในหน้าตั้งค่าหรือใส่ `gemini-4-lite` ได้
+          EOF
+          tag="joyride-gemini-v0.2.0-$GITHUB_RUN_NUMBER"
+          gh release create "$tag" \
+            dist/Joyride-Gemini-0.2.0-arm64.apk \
+            dist/Joyride-Gemini-0.2.0-arm64.apk.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --latest \
+            --title "Joyride Gemini 0.2.0 · Gemini 4 Lite + Shizuku" \
+            --notes-file "$notes"

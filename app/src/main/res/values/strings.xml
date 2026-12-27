@@ -7,7 +7,7 @@
     <string name="controls_wait">Connecting to Joyride Controls…</string>
     <string name="controls_timeout">Joyride Controls didn’t connect. Tap Start to try again.</string>
     <string name="controls_hint">Tap %1$s.\nBlocked? Return to Joyride.</string>
-    <string name="home_credit">An experiment by <a href="https://x.com/fundotinc">fun.inc</a>\nNot affiliated with OpenAI</string>
+    <string name="home_credit">Joyride · powered by Google Gemini · controlled with Shizuku</string>
     <string name="more_options">More options</string>
     <string name="replay_setup">Replay setup</string>
     <string name="sign_out">Sign out</string>
@@ -32,7 +32,7 @@
     <string name="access">During a session, Joyride reads the focused window, taps, swipes and edits text on your behalf. Screen sharing starts separately. Return to Joyride and tap Stop to end control.</string>
     <string name="meet_joy">Open the foil pouch to meet Joy</string>
     <string name="greeting">"Hi, I'm Joy."</string>
-    <string name="sharing_notice">While in use, Joyride shares microphone and screen input with ChatGPT.</string>
+    <string name="sharing_notice">While in use, Joyride listens to your voice, sends screenshots to Google Gemini, and operates the screen through Shizuku with your API key.</string>
     <string name="enable_controls">Turn on %1$s to let Joy use any apps you have installed.</string>
     <string name="access_help_title">Did Android block Joyride?</string>
     <string name="access_help">In App info, tap ⋮ and choose\n<b>Allow restricted settings</b>.</string>
@@ -49,4 +49,33 @@
     <string name="return_to_finish">Return to Joyride to finish signing in. You can close this tab.</string>
     <string name="login_cancelled">Sign-in didn’t complete. Return to Joyride to try again.</string>
     <string name="pill_timeout">Max session length hit</string>
+
+    <string name="gemini_setup_title">เชื่อมต่อ Gemini</string>
+    <string name="gemini_setup_body">ใส่ Gemini API key จาก Google AI Studio แล้วตั้งชื่อโมเดล ค่าเริ่มต้นคือ Gemini 4 Lite\nJoyride จะใช้คีย์ของคุณเรียก Gemini โดยตรง และใช้ Shizuku จับภาพหน้าจอกับสั่งแตะหน้าจอให้ ไม่ต้องอนุญาตแคปจอหรือ Accessibility</string>
+    <string name="gemini_api_key_hint">Gemini API key</string>
+    <string name="gemini_model_hint">Model (เช่น gemini-4-flash-lite)</string>
+    <string name="gemini_save">บันทึกและตรวจสอบคีย์</string>
+    <string name="gemini_checking">กำลังตรวจสอบคีย์…</string>
+    <string name="gemini_key_missing">กรุณาใส่ Gemini API key</string>
+    <string name="gemini_key_invalid">คีย์หรือโมเดลใช้ไม่ได้: %1$s</string>
+    <string name="gemini_key_saved">บันทึกคีย์แล้ว</string>
+    <string name="shizuku_title">Shizuku</string>
+    <string name="shizuku_status_not_installed">ยังไม่ได้ติดตั้ง Shizuku — แตะเพื่อเปิดแอป Shizuku</string>
+    <string name="shizuku_status_stopped">Shizuku ยังไม่ทำงาน — เปิดแอป Shizuku แล้วกด Start</string>
+    <string name="shizuku_status_permission">ต้องอนุญาต Shizuku ให้ Joyride</string>
+    <string name="shizuku_status_connecting">กำลังเชื่อมต่อ Shizuku…</string>
+    <string name="shizuku_status_ready">Shizuku พร้อมทำงานแล้ว (ไม่ต้องขออนุญาตจอ)</string>
+    <string name="shizuku_action">อนุญาต / เชื่อมต่อ Shizuku</string>
+    <string name="shizuku_continue">บันทึกและไปต่อ</string>
+    <string name="shizuku_skip">ไว้ก่อน</string>
+    <string name="joyride_listening">กำลังฟัง… พูดคำสั่งได้เลย</string>
+    <string name="joyride_thinking">กำลังดูหน้าจอและคิด…</string>
+    <string name="joyride_speaking">กำลังตอบ…</string>
+    <string name="joyride_stopping">หยุดแล้ว</string>
+    <string name="joyride_mic_permission">Shizuku ยังไม่สามารถให้สิทธิ์ไมโครโฟนได้</string>
+    <string name="joyride_shizuku_required">ต้องเชื่อมต่อ Shizuku ก่อนเริ่มใช้งาน</string>
+    <string name="joyride_key_required">ต้องใส่ Gemini API key ก่อนเริ่มใช้งาน</string>
+    <string name="joyride_error_prefix">ผิดพลาด: %1$s</string>
+    <string name="joyride_edit_key">เปลี่ยน Gemini API key</string>
+    <string name="joyride_clear_key">ลบคีย์ Gemini</string>
 </resources>

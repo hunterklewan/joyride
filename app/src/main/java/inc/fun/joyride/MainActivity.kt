@@ -1,565 +1,340 @@
 package inc.`fun`.joyride
 
-import android.Manifest
-import android.animation.ValueAnimator
-import android.app.AlertDialog
 import android.app.StatusBarManager
-import android.content.*
-import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
-import android.graphics.Color
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.drawable.Icon
-import android.media.projection.MediaProjectionConfig
-import android.media.projection.MediaProjectionManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.os.SystemClock
-import android.provider.Settings
-import android.view.*
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.animation.DecelerateInterpolator
-import android.widget.*
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.PopupMenu
+import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.browser.auth.AuthTabIntent
-import androidx.browser.customtabs.CustomTabsClient
-import inc.`fun`.joyride.art.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import inc.`fun`.joyride.art.HomeView
+import inc.`fun`.joyride.art.WelcomeView
+import inc.`fun`.joyride.shizuku.ShizukuBridge
 import inc.`fun`.joyride.skydive.SkydiveForeground
-import inc.`fun`.joyride.skydive.SkydiveWindows
-import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.first
-import java.net.UnknownHostException
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-    // Only the state-checked loopback request can authenticate the user.
-    private val authTab = AuthTabIntent.registerActivityResultLauncher(this) { result ->
-        if (result.resultCode == AuthTabIntent.RESULT_CANCELED) cancelCallback?.invoke()
-    }
-    private enum class Page { WELCOME, SIGN_IN, ACCESS, HOME }
-    private val login by lazy { ChatLogin(applicationContext) }
-    private val setup by lazy { getSharedPreferences("setup", MODE_PRIVATE) }
-    private val live get() = SkydiveForeground.active != null
-    private val connected get() = SkydiveWindows.instance != null
-    private val controls by lazy { ComponentName(this, SkydiveWindows::class.java) }
-    private val accessGuide = AccessGuide.current()
-    // A service can still be enabled while Android is rebinding it after an update.
-    private val controlsEnabled get() = connected || isServiceEnabled(contentResolver, controls)
-    private val controlsWait = ControlsWait()
-    private val main = Handler(Looper.getMainLooper())
-    private val reconnectTimeout = Runnable { refresh() }
-    private val back = OnBackInvokedCallback { goBack() }
-    private lateinit var container: ScrollView
+    private enum class Page { WELCOME, SETUP, HOME }
+
+    private lateinit var settings: GeminiSettings
+    private lateinit var bridge: ShizukuBridge
     private lateinit var pages: FrameLayout
-    private val current get() = pages.getChildAt(pages.childCount - 1)
-    private lateinit var page: Page
-    private var unwrapped = false
-    private var awaitingLogin = false
-    private enum class AccessStep { INTRO, GUIDE, RETRY }
-    private var accessStep = AccessStep.INTRO
-    private var accessDenied = false
-    private var widgetStart = false
-    private var offerWidget = false
-    private var pendingStart = false
-    private var popup: PopupMenu? = null
-    private var dialog: AlertDialog? = null
+    private lateinit var setupPrefs: SharedPreferences
+    private var page = Page.WELCOME
+    private var welcomeView: WelcomeView? = null
+    private var setupView: GeminiSetupView? = null
+    private var homeView: HomeView? = null
+    private var busy = false
+    private var setupMessage: String? = null
 
-    override fun onCreate(state: Bundle?) {
-        super.onCreate(state)
-        container = ScrollView(this).apply {
-            isFillViewport = true
-            isVerticalScrollBarEnabled = false
-            setOnApplyWindowInsetsListener { v, insets ->
-                val safe = insets.getInsets(WindowInsets.Type.systemBars() or
-                    WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-                val pad = ((windowManager.currentWindowMetrics.bounds.width() - safe.left - safe.right - dp(520)) / 2).coerceAtLeast(0)
-                v.setPadding(safe.left + pad, safe.top, safe.right + pad, safe.bottom)
-                insets
-            }
-        }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        settings = GeminiSettings(this)
+        bridge = ShizukuBridge(this)
+        bridge.init()
+        setupPrefs = getSharedPreferences("setup", MODE_PRIVATE)
         pages = FrameLayout(this)
-        container.addView(pages, MATCH_PARENT, MATCH_PARENT)
-        setContentView(container)
-        unwrapped = state?.getBoolean("unwrapped") == true
-        awaitingLogin = state?.getBoolean("awaitingLogin") ?: signing
-        accessStep = state?.getString("accessStep")?.let(AccessStep::valueOf) ?: AccessStep.INTRO
-        pendingStart = state?.getBoolean("pendingStart") == true
-        controlsWait.deadline = state?.getLong("controlsDeadline") ?: 0L
-        accessDenied = state?.getBoolean("accessDenied") == true
-        widgetStart = state?.getBoolean("widgetStart") ?: isWidgetStart(intent)
-        val saved = state?.getString("page")?.let(Page::valueOf)
-        show(when {
-            live -> Page.HOME
-            saved != null -> saved
-            !setup.getBoolean("welcomed", false) -> Page.WELCOME
-            !login.signedIn -> Page.SIGN_IN
-            !setup.getBoolean("finished", false) -> Page.ACCESS
+        setContentView(pages)
+
+        val startPage = when {
+            !setupPrefs.getBoolean("welcomed", false) -> Page.WELCOME
+            !settings.isConfigured -> Page.SETUP
             else -> Page.HOME
-        })
-    }
-
-    override fun onSaveInstanceState(out: Bundle) {
-        super.onSaveInstanceState(out)
-        out.putString("page", page.name)
-        out.putBoolean("unwrapped", (current as? WelcomeView)?.unwrapped ?: unwrapped)
-        out.putBoolean("awaitingLogin", awaitingLogin)
-        out.putString("accessStep", accessStep.name)
-        out.putBoolean("accessDenied", accessDenied)
-        out.putBoolean("widgetStart", widgetStart)
-        out.putBoolean("pendingStart", pendingStart)
-        out.putLong("controlsDeadline", controlsWait.deadline)
-    }
-
-    private fun show(next: Page, rebuild: Boolean = false) {
-        if (::page.isInitialized && page == next && !rebuild) return
-        offerWidget = false
-        page = next
-        val intro = (current as? WelcomeView)?.takeIf {
-            next == Page.SIGN_IN && it.width > 0 && ValueAnimator.areAnimatorsEnabled()
         }
-        if (intro == null) pages.removeAllViews()
-        val screen = when (next) {
-            Page.WELCOME -> WelcomeView(this, unwrapped) {
-                unwrapped = true
-                setup.edit().putBoolean("welcomed", true).apply()
-                show(Page.SIGN_IN)
+        show(startPage)
+
+        scope.launch {
+            bridge.status.collect { status ->
+                setupView?.render(
+                    settings.apiKey,
+                    settings.model,
+                    status,
+                    busy,
+                    setupMessage,
+                )
             }
-            Page.SIGN_IN -> SetupView(this, false, ::goBack, ::signIn) {}
-            Page.ACCESS -> SetupView(this, true, ::goBack, ::enableAccess, ::skip)
-            Page.HOME -> HomeView(this, {
-                if (live) SkydiveForeground.active?.end() else startVoice()
-            }, ::options) { browse(Uri.parse("https://discord.gg/qYBbGmwBhr")) }
         }
-        pages.addView(screen, MATCH_PARENT, MATCH_PARENT)
-        if (intro != null) {
-            // Cover the greeting in place. Joy stays at his final pose until the new page passes.
-            intro.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            screen.setBackgroundColor(Color.BLACK)
-            screen.translationX = intro.width.toFloat()
-            screen.animate().translationX(0f).setDuration(300).setInterpolator(DecelerateInterpolator())
-                .withEndAction { pages.removeView(intro) }.start()
-        }
-        container.scrollTo(0, 0)
-        onBackInvokedDispatcher.unregisterOnBackInvokedCallback(back)
-        if (next == Page.SIGN_IN || next == Page.ACCESS)
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
-        refresh()
-    }
+        scope.launch { SkydiveForeground.session.collect { renderHome() } }
+        scope.launch { status.collect { renderHome() } }
 
-    private fun goBack() {
-        when (page) {
-            Page.SIGN_IN -> { unwrapped = true; show(Page.WELCOME) }
-            Page.ACCESS -> {
-                if (accessStep != AccessStep.INTRO && controlsEnabled) return finishSetup()
-                when (accessStep) {
-                    AccessStep.RETRY -> showAccessGuide()
-                    AccessStep.GUIDE -> {
-                        accessStep = AccessStep.INTRO
-                        show(Page.ACCESS, rebuild = true)
-                    }
-                    AccessStep.INTRO -> if (pendingStart) skip() else show(Page.SIGN_IN)
+        if (isWidgetStart(intent)) {
+            pages.post {
+                if (settings.isConfigured) {
+                    show(Page.HOME)
+                    startVoice()
+                } else {
+                    show(Page.SETUP)
                 }
             }
-            else -> Unit
         }
     }
-
-    private fun refresh() {
-        if (page == Page.HOME && denialPending && !live) {
-            denialPending = false
-            accessDenied = true
-            widgetStart = false
-            pendingStart = false
-            controlsWait.deadline = 0L
-            awaitingLogin = false
-            signInError = null
-            offerWidget = false
-        }
-        if (page == Page.SIGN_IN && awaitingLogin && login.signedIn) {
-            awaitingLogin = false
-            return show(Page.ACCESS)
-        }
-        if ((page == Page.ACCESS || page == Page.HOME) && !login.signedIn && !live) {
-            pendingStart = false
-            controlsWait.deadline = 0L
-            return show(Page.SIGN_IN)
-        }
-        if (page == Page.ACCESS && (accessStep != AccessStep.INTRO || pendingStart) && controlsEnabled) return finishSetup()
-        when (val view = current) {
-            is SetupView -> if (page == Page.SIGN_IN) {
-                val title = "I'm powered by ChatGPT"
-                if (finishingLogin) view.show(title, getString(R.string.sharing_notice), "Finishing sign-in…", busy = true)
-                else if (signing) view.show(title, "Finish sign-in in your browser, then return here.",
-                    if (browserUrl == null) "Opening sign-in…" else "Continue sign-in", busy = browserUrl == null)
-                else view.show(title,
-                    signInError ?: getString(R.string.sharing_notice),
-                    if (login.signedIn) "Continue" else "Sign in with ChatGPT")
-            } else {
-                val title = "I can use any app you ask me to"
-                val controls = getString(R.string.controls_name)
-                if (controlsEnabled) view.show(title, "You can turn off $controls in Accessibility at any time.", "Continue")
-                else if (accessStep != AccessStep.INTRO)
-                    view.showAccessHelp(accessStep == AccessStep.RETRY, ::openAppInfo, ::showAccessGuide, accessGuide)
-                else view.show(title, getString(R.string.enable_controls, controls),
-                    "Enable app access", canSkip = true)
-            }
-            is HomeView -> {
-                if ((accessDenied || awaitingLogin) && !live) {
-                    if (signing || (accessDenied && (!awaitingLogin || signInError != null))) {
-                        return view.showAccount(signing, finishingLogin, browserUrl != null, signInError, ::signIn)
-                    }
-                    message = signInError.orEmpty()
-                    awaitingLogin = false
-                    accessDenied = false
-                }
-                if (controlsWait.deadline != 0L && visible.value === this) {
-                    main.removeCallbacks(reconnectTimeout)
-                    when (controlsWait.advance(SystemClock.uptimeMillis(), connected, controlsEnabled)) {
-                        ControlsWait.Result.ENABLE -> return show(Page.ACCESS)
-                        ControlsWait.Result.WAIT -> main.postAtTime(reconnectTimeout, controlsWait.deadline)
-                        ControlsWait.Result.READY -> requestVoicePermissions()
-                        ControlsWait.Result.TIMEOUT -> {
-                            pendingStart = false
-                            message = getString(R.string.controls_timeout)
-                        }
-                        ControlsWait.Result.IDLE -> Unit
-                    }
-                }
-                if (!widgetStart && !live && !pendingStart && message.isEmpty() && visible.value === this) {
-                    offerWidget = offerWidget || StartWidget.takeOffer(this, setup)
-                }
-                val status = if (controlsWait.deadline != 0L) getString(R.string.controls_wait) else message
-                view.show(live, pendingStart, status, if (offerWidget) ::addWidget else null)
-            }
-        }
-    }
-
-    private fun browse(uri: Uri) {
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, uri))
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, "A web browser is required.", Toast.LENGTH_LONG).show()
-        }
-    }
-
-    private fun openSignIn(uri: Uri): Boolean {
-        val browser = CustomTabsClient.getPackageName(this, null)
-        if (browser != null && CustomTabsClient.isAuthTabSupported(this, browser)) {
-            val tab = AuthTabIntent.Builder().build()
-            tab.intent.setPackage(browser)
-            try {
-                tab.launch(authTab, uri, ChatLogin.RETURN_SCHEME)
-                return true
-            } catch (_: ActivityNotFoundException) {
-                // The browser may have changed since the capability check.
-            }
-        }
-        startActivity(Intent(Intent.ACTION_VIEW, uri))
-        return false
-    }
-
-    private fun signIn() {
-        val switching = page == Page.HOME
-        if (!switching && login.signedIn) return show(Page.ACCESS)
-        awaitingLogin = true
-        if (signing) {
-            try {
-                browserUrl?.let { openSignIn(it) }
-            } catch (_: ActivityNotFoundException) {
-                Toast.makeText(this, "A web browser is required.", Toast.LENGTH_LONG).show()
-            }
-            return
-        }
-        signing = true
-        signInError = null
-        refresh()
-        val auth = login
-        val app = applicationContext
-        val service = Intent(app, SignInService::class.java)
-        fun finishCallback() {
-            if (cancelCallback == null) return
-            cancelCallback = null
-            browserUrl = null
-            app.stopService(service)
-        }
-        loginScope.launch {
-            val failure = runCatching {
-                auth.login(switching = switching, openBrowser = { uri, cancel ->
-                    withContext(Dispatchers.Main) {
-                        val activity = awaitActivity()
-                        activity.startForegroundService(service)
-                        cancelCallback = cancel
-                        browserUrl = uri
-                        activity.openSignIn(uri)
-                    }
-                }, awaitReturn = {
-                    withContext(Dispatchers.Main) {
-                        finishCallback()
-                        finishingLogin = true
-                        visible.value?.refresh()
-                        awaitActivity()
-                        Unit
-                    }
-                })
-            }.exceptionOrNull()
-            withContext(Dispatchers.Main) {
-                finishCallback()
-                signing = false
-                finishingLogin = false
-                signInError = when (failure) {
-                    null -> null
-                    is ActivityNotFoundException -> "A web browser is required."
-                    is ChatLogin.Denied -> "Sign-in didn’t complete. Try again."
-                    is UnknownHostException -> "Couldn’t reach OpenAI. Check your connection and try again."
-                    is TimeoutCancellationException, is java.net.SocketTimeoutException -> "Sign-in timed out. Try again."
-                    is ChatLogin.ExchangeFailed -> "OpenAI couldn’t complete sign-in (HTTP ${failure.status}). Try again."
-                    else -> "Sign-in didn’t finish. Check your browser and try again."
-                }
-                if (failure != null) android.util.Log.w("Joyride", "Sign-in failed: " + failure.javaClass.simpleName)
-                visible.value?.refresh()
-            }
-        }
-    }
-
-    private fun showAccessGuide() {
-        accessStep = AccessStep.GUIDE
-        refresh()
-    }
-
-    private fun openAppInfo() {
-        try {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
-            accessStep = AccessStep.RETRY
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, "Touch and hold Joyride, then tap App info.", Toast.LENGTH_LONG).show()
-        }
-    }
-
-    private fun enableAccess() {
-        if (controlsEnabled) return finishSetup()
-        try {
-            // Stock Settings scrolls to and highlights this preference. Other Settings apps can ignore it.
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                .putExtra(":settings:fragment_args_key", controls.flattenToString()))
-            accessStep = AccessStep.GUIDE
-            val hint = if (accessGuide == AccessGuide.ANDROID) R.string.controls_hint else R.string.galaxy_hint
-            Toast.makeText(this, getString(hint, getString(R.string.controls_name)),
-                Toast.LENGTH_LONG).show()
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, "Open Accessibility in Android Settings.", Toast.LENGTH_LONG).show()
-        }
-    }
-
-    private fun skip() {
-        pendingStart = false
-        finishSetup()
-    }
-
-    private fun finishSetup() {
-        accessStep = AccessStep.INTRO
-        setup.edit().putBoolean("finished", true).apply()
-        val resumeStart = pendingStart
-        pendingStart = false
-        show(Page.HOME)
-        if (resumeStart) startVoice()
-    }
-
-    private fun addWidget() {
-        offerWidget = false
-        refresh()
-        if (!StartWidget.requestPin(this, setup)) {
-            dialog = AlertDialog.Builder(this).setTitle(R.string.add_widget).setMessage(R.string.manual_widget)
-                .setPositiveButton(android.R.string.ok, null).show()
-        }
-    }
-
-    private fun addTile() {
-        val manager = getSystemService(StatusBarManager::class.java)
-        if (manager == null) {
-            Toast.makeText(this, R.string.manual_tile, Toast.LENGTH_LONG).show()
-            return
-        }
-        manager.requestAddTileService(
-            ComponentName(this, StartTile::class.java),
-            getString(R.string.app_name),
-            Icon.createWithResource(this, R.drawable.notification_cursor),
-            mainExecutor
-        ) { result ->
-            when (result) {
-                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED,
-                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> Unit
-                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
-                    Toast.makeText(this, R.string.tile_already_added, Toast.LENGTH_SHORT).show()
-                else -> Toast.makeText(this, R.string.manual_tile, Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
-    private fun options(anchor: View) {
-        if (pendingStart || signing || popup != null) return
-        val options = PopupMenu(this, anchor, Gravity.END, 0, R.style.InstantPopupMenu)
-        val session = SkydiveForeground.active
-        if (session != null) {
-            val current = session.muted ?: return
-            options.menu.add(if (current) R.string.unmute_microphone else R.string.mute_microphone).setOnMenuItemClickListener {
-                session.setMicrophoneMuted(!current)
-                true
-            }
-            options.setOnDismissListener { popup = null }
-            popup = options
-            return options.show()
-        }
-        options.menu.add(R.string.add_widget).setOnMenuItemClickListener {
-            addWidget()
-            true
-        }
-        options.menu.add(R.string.add_tile).setOnMenuItemClickListener {
-            addTile()
-            true
-        }
-        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
-            options.menu.add(R.string.replay_setup).setOnMenuItemClickListener {
-                unwrapped = false
-                show(Page.WELCOME)
-                true
-            }
-        }
-        if (!accessDenied) options.menu.add(R.string.switch_account).setOnMenuItemClickListener {
-            signIn()
-            true
-        }
-        options.menu.add(R.string.sign_out).setOnMenuItemClickListener {
-            accessDenied = false
-            awaitingLogin = false
-            login.signOut()
-            setup.edit().remove("finished").apply()
-            message = ""
-            show(Page.SIGN_IN)
-            true
-        }
-        options.setOnDismissListener { popup = null }
-        popup = options
-        options.show()
-    }
-
-    private fun startVoice() {
-        if (page != Page.HOME || accessDenied || signing || live || pendingStart) return
-        offerWidget = false
-        message = ""
-        if (!login.signedIn) return show(Page.SIGN_IN)
-        pendingStart = true
-        controlsWait.begin(SystemClock.uptimeMillis())
-        refresh()
-    }
-
-    private fun requestVoicePermissions() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
-        else share()
-    }
-
-    private fun share() {
-        val manager = getSystemService(MediaProjectionManager::class.java)!!
-        val prompt = if (Build.VERSION.SDK_INT >= 34) {
-            manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-        } else {
-            manager.createScreenCaptureIntent()
-        }
-        startActivityForResult(prompt, SCREEN)
-    }
-
-    override fun onRequestPermissionsResult(code: Int, names: Array<String>, grants: IntArray) {
-        super.onRequestPermissionsResult(code, names, grants)
-        if (code != MICROPHONE || !pendingStart) return
-        if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) share()
-        else {
-            pendingStart = false
-            message = "Allow microphone access to start a voice session."
-            refresh()
-        }
-    }
-
-    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
-        super.onActivityResult(code, result, data)
-        if (code != SCREEN || !pendingStart) return
-        pendingStart = false
-        if (result == RESULT_OK && data != null && login.signedIn && !live) {
-            if (!connected) message = getString(R.string.controls_timeout)
-            else startForegroundService(Intent(this, SkydiveForeground::class.java)
-                .putExtra("projection", data).putExtra("task", ""))
-        }
-        refresh()
-    }
-
-    // Only the private widget alias may request Start. Recents and ordinary launches just open the UI.
-    private fun isWidgetStart(source: Intent) = source.component?.className == "$packageName.WidgetStart" &&
-        source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        widgetStart = isWidgetStart(intent)
+        setIntent(intent)
+        if (isWidgetStart(intent)) {
+            pages.post {
+                if (settings.isConfigured) startVoice() else show(Page.SETUP)
+            }
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        visible.value = this
-        refresh()
-        if (widgetStart) {
-            widgetStart = false
-            if (page == Page.HOME && !live && !pendingStart) {
-                dialog?.dismiss()
-                startVoice()
+        bridge.refreshAndAutoBind()
+        renderHome()
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        bridge.close()
+        super.onDestroy()
+    }
+
+    private fun isWidgetStart(intent: Intent?): Boolean {
+        val component = intent?.component ?: return false
+        return component.className == "$packageName.WidgetStart" &&
+            (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+    }
+
+    private fun show(next: Page) {
+        page = next
+        welcomeView = null
+        setupView = null
+        homeView = null
+        val view: View = when (next) {
+            Page.WELCOME -> WelcomeView(this, opened = false) {
+                setupPrefs.edit().putBoolean("welcomed", true).apply()
+                show(if (settings.isConfigured) Page.SETUP else Page.SETUP)
+            }.also { welcomeView = it }
+
+            Page.SETUP -> GeminiSetupView(
+                context = this,
+                onSave = { key, model -> saveKey(key, model) },
+                onShizuku = { handleShizukuAction() },
+                onSkip = { if (settings.isConfigured) show(Page.HOME) },
+            ).also {
+                setupView = it
+                it.render(
+                    settings.apiKey,
+                    settings.model,
+                    bridge.status.value,
+                    busy,
+                    setupMessage,
+                )
+            }
+
+            Page.HOME -> HomeView(
+                context = this,
+                start = { onMainButton() },
+                options = { anchor -> showOptions(anchor) },
+                discord = { openUri(Uri.parse("https://discord.gg/qYBbGmwBhr")) },
+            ).also {
+                homeView = it
+                renderHome()
+            }
+        }
+        pages.removeAllViews()
+        pages.addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun renderHome() {
+        val home = homeView ?: return
+        val live = SkydiveForeground.active != null
+        home.show(
+            live = live,
+            pending = busy,
+            message = status.value.orEmpty(),
+            addWidget = { StartWidget.requestPin(this, setupPrefs) },
+        )
+    }
+
+    private fun saveKey(rawKey: String, rawModel: String) {
+        if (busy) return
+        val key = rawKey.trim()
+        if (key.isEmpty()) {
+            setupMessage = getString(R.string.gemini_key_missing)
+            setupView?.showMessage(setupMessage)
+            return
+        }
+        val model = rawModel.trim().ifEmpty { GeminiSettings.DEFAULT_MODEL }
+        busy = true
+        setupMessage = getString(R.string.gemini_checking)
+        setupView?.render(settings.apiKey, model, bridge.status.value, busy, setupMessage)
+        scope.launch {
+            try {
+                val resolved = GeminiClient.resolveModel(key, model)
+                settings.apiKey = key
+                settings.model = resolved
+                busy = false
+                setupMessage = getString(R.string.gemini_key_saved)
+                status.value = setupMessage
+                show(Page.HOME)
+            } catch (e: Exception) {
+                busy = false
+                setupMessage = getString(R.string.gemini_key_invalid, e.message ?: "error")
+                setupView?.render(key, model, bridge.status.value, busy, setupMessage)
             }
         }
     }
 
-    override fun onPause() {
-        main.removeCallbacks(reconnectTimeout)
-        popup?.dismiss()
-        offerWidget = false
-        visible.compareAndSet(this, null)
-        super.onPause()
+    private fun handleShizukuAction() {
+        if (!bridge.isInstalled()) {
+            bridge.openShizukuApp()
+            return
+        }
+        if (bridge.isReady) return
+        if (!bridge.requestPermission()) {
+            bridge.openShizukuApp()
+        }
     }
 
-    override fun onDestroy() {
-        dialog?.dismiss()
-        super.onDestroy()
+    private fun onMainButton() {
+        if (SkydiveForeground.active != null) {
+            SkydiveForeground.active?.end()
+            return
+        }
+        startVoice()
+    }
+
+    private fun startVoice() {
+        if (!settings.isConfigured) {
+            status.value = getString(R.string.joyride_key_required)
+            setupMessage = status.value
+            if (page == Page.HOME) show(Page.SETUP) else setupView?.showMessage(setupMessage)
+            return
+        }
+        if (!bridge.isReady) {
+            status.value = getString(R.string.joyride_shizuku_required)
+            if (!bridge.isInstalled()) {
+                bridge.openShizukuApp()
+            } else if (!bridge.requestPermission()) {
+                bridge.openShizukuApp()
+            }
+            if (page == Page.HOME) show(Page.SETUP) else setupView?.showMessage(status.value)
+            return
+        }
+        if (busy) return
+        busy = true
+        renderHome()
+        scope.launch {
+            val granted = bridge.ensureOwnPermissions()
+            busy = false
+            if (!granted) {
+                status.value = getString(R.string.joyride_mic_permission)
+                renderHome()
+                return@launch
+            }
+            status.value = null
+            renderHome()
+            val intent = Intent(this@MainActivity, SkydiveForeground::class.java)
+                .setAction(SkydiveForeground.ACTION_START)
+            startForegroundService(intent)
+        }
+    }
+
+    private fun showOptions(anchor: View) {
+        val menu = PopupMenu(this, anchor)
+        val live = SkydiveForeground.active != null
+        if (live) {
+            val muted = SkydiveForeground.active?.muted == true
+            menu.menu.add(0, 1, 0, getString(if (muted) R.string.unmute_microphone else R.string.mute_microphone))
+        }
+        menu.menu.add(0, 2, 0, getString(R.string.add_widget))
+        menu.menu.add(0, 3, 0, getString(R.string.add_tile))
+        menu.menu.add(0, 4, 0, getString(R.string.joyride_edit_key))
+        menu.menu.add(0, 5, 0, getString(R.string.replay_setup))
+        menu.menu.add(0, 6, 0, getString(R.string.joyride_clear_key))
+        menu.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> {
+                    val service = SkydiveForeground.active
+                    service?.setMicrophoneMuted(service.muted != true)
+                    true
+                }
+                2 -> {
+                    StartWidget.requestPin(this, setupPrefs)
+                    true
+                }
+                3 -> {
+                    addTile()
+                    true
+                }
+                4 -> {
+                    status.value = null
+                    setupMessage = null
+                    show(Page.SETUP)
+                    true
+                }
+                5 -> {
+                    setupPrefs.edit().putBoolean("welcomed", false).apply()
+                    show(Page.WELCOME)
+                    true
+                }
+                6 -> {
+                    settings.apiKey = ""
+                    status.value = null
+                    setupMessage = null
+                    show(Page.SETUP)
+                    true
+                }
+                else -> false
+            }
+        }
+        menu.show()
+    }
+
+    private fun addTile() {
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            Toast.makeText(this, R.string.manual_tile, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val manager = getSystemService(StatusBarManager::class.java) ?: return
+        manager.requestAddTileService(
+            ComponentName(this, StartTile::class.java),
+            getString(R.string.app_name),
+            Icon.createWithResource(this, R.drawable.notification_cursor),
+            mainExecutor,
+        ) { result ->
+            when (result) {
+                StatusBarManager.TILE_ADDED, StatusBarManager.TILE_NOT_ADDED -> Unit
+                StatusBarManager.TILE_ALREADY_ADDED -> Toast.makeText(this, R.string.tile_already_added, Toast.LENGTH_SHORT).show()
+                else -> Toast.makeText(this, R.string.manual_tile, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun openUri(uri: Uri) {
+        runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, uri))
+        }
     }
 
     companion object {
-        internal fun isServiceEnabled(resolver: ContentResolver, service: ComponentName): Boolean {
-            val enabled = Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-            return enabled?.split(':')?.any { ComponentName.unflattenFromString(it) == service } == true
-        }
-
-        private const val MICROPHONE = 1
-        private const val SCREEN = 2
-        private val visible = MutableStateFlow<MainActivity?>(null)
-        private val loginScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("ChatGPT sign-in"))
-        private const val RETURN_TIMEOUT_MS = 180_000L
-        private suspend fun awaitActivity() = withTimeout(RETURN_TIMEOUT_MS) { visible.filterNotNull().first() }
-
-        private var finishingLogin = false
-        private var signing = false
-        private var browserUrl: Uri? = null
-        private var cancelCallback: (() -> Unit)? = null
-        private var signInError: String? = null
-        private var message = ""
-        private var denialPending = false
-
-        internal fun skydiveDenied() {
-            denialPending = true
-            update("")
-        }
+        private val _status = MutableStateFlow<String?>(null)
+        val status: MutableStateFlow<String?> = _status
 
         fun update(text: String? = null) {
-            if (text != null) message = text
-            visible.value?.refresh()
+            _status.value = text
         }
+
+        internal fun skydiveDenied() {
+            _status.value = "Shizuku ถูกปฏิเสธ"
+        }
+
+        internal fun updateFromService(text: String?) = update(text)
     }
 }
