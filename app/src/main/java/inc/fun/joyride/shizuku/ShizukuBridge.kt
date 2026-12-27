@@ -10,6 +10,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import inc.`fun`.joyride.BuildConfig
@@ -17,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -121,6 +123,24 @@ class ShizukuBridge(private val context: Context) {
 
     val isReady: Boolean
         get() = _status.value == Status.READY && shellService?.asBinder()?.isBinderAlive == true
+
+    /** Wait briefly for Shizuku's UserService to connect, retrying binding while it is in progress. */
+    suspend fun awaitReady(timeoutMs: Long = 8000L): Boolean {
+        if (isReady) return true
+        refreshAndAutoBind()
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(0L)
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (isReady) return true
+            when (_status.value) {
+                Status.NOT_INSTALLED, Status.PERMISSION_REQUIRED -> return false
+                Status.CONNECTING -> refreshAndAutoBind()
+                Status.STOPPED -> refreshAndAutoBind()
+                Status.READY -> Unit
+            }
+            delay(150L)
+        }
+        return isReady
+    }
 
     fun refreshStatus() {
         if (!isInstalled()) {
@@ -359,5 +379,16 @@ class ShizukuBridge(private val context: Context) {
         private const val TAG = "ShizukuBridge"
         const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
         const val SHIZUKU_PERMISSION_REQUEST_CODE = 3107
+
+        @Volatile
+        private var shared: ShizukuBridge? = null
+
+        /** App-wide bridge so the Activity and foreground service share one Shizuku binding. */
+        fun get(context: Context): ShizukuBridge {
+            val appContext = context.applicationContext
+            return shared ?: synchronized(this) {
+                shared ?: ShizukuBridge(appContext).also { shared = it }
+            }
+        }
     }
 }

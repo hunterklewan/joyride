@@ -74,6 +74,7 @@
     <string name="joyride_stopping">หยุดแล้ว</string>
     <string name="joyride_mic_permission">Shizuku ยังไม่สามารถให้สิทธิ์ไมโครโฟนได้</string>
     <string name="joyride_shizuku_required">ต้องเชื่อมต่อ Shizuku ก่อนเริ่มใช้งาน</string>
+    <string name="joyride_shizuku_connect_failed">เชื่อมต่อ Shizuku ไม่สำเร็จ — เปิดแอป Shizuku แล้วกดอนุญาต Joyride อีกครั้ง</string>
     <string name="joyride_key_required">ต้องใส่ Gemini API key ก่อนเริ่มใช้งาน</string>
     <string name="joyride_error_prefix">ผิดพลาด: %1$s</string>
     <string name="joyride_edit_key">เปลี่ยน Gemini API key</string>

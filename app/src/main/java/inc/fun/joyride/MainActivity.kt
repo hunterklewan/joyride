@@ -16,6 +16,7 @@ import androidx.activity.ComponentActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import inc.`fun`.joyride.art.HomeView
 import inc.`fun`.joyride.art.WelcomeView
@@ -43,7 +44,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settings = GeminiSettings(this)
-        bridge = ShizukuBridge(this)
+        bridge = ShizukuBridge.get(this)
         bridge.init()
         setupPrefs = getSharedPreferences("setup", MODE_PRIVATE)
         pages = FrameLayout(this)
@@ -100,7 +101,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         scope.cancel()
-        bridge.close()
         super.onDestroy()
     }
 
@@ -217,32 +217,78 @@ class MainActivity : ComponentActivity() {
             if (page == Page.HOME) show(Page.SETUP) else setupView?.showMessage(setupMessage)
             return
         }
-        if (!bridge.isReady) {
+        if (busy) return
+        bridge.refreshAndAutoBind()
+        if (!bridge.isInstalled()) {
             status.value = getString(R.string.joyride_shizuku_required)
-            if (!bridge.isInstalled()) {
-                bridge.openShizukuApp()
-            } else if (!bridge.requestPermission()) {
-                bridge.openShizukuApp()
-            }
+            bridge.openShizukuApp()
             if (page == Page.HOME) show(Page.SETUP) else setupView?.showMessage(status.value)
             return
         }
-        if (busy) return
+        if (!bridge.isReady) {
+            when (bridge.status.value) {
+                ShizukuBridge.Status.PERMISSION_REQUIRED -> {
+                    bridge.requestPermission()
+                    val message = getString(R.string.shizuku_status_permission)
+                    status.value = message
+                    if (page == Page.HOME) show(Page.SETUP) else setupView?.showMessage(message)
+                    return
+                }
+                ShizukuBridge.Status.STOPPED -> {
+                    if (!bridge.requestPermission()) {
+                        status.value = getString(R.string.joyride_shizuku_required)
+                        bridge.openShizukuApp()
+                        if (page == Page.HOME) show(Page.SETUP) else setupView?.showMessage(status.value)
+                        return
+                    }
+                }
+                else -> Unit
+            }
+        }
         busy = true
+        val waitingMessage = getString(R.string.shizuku_status_connecting)
+        status.value = waitingMessage
         renderHome()
         scope.launch {
-            val granted = bridge.ensureOwnPermissions()
-            busy = false
-            if (!granted) {
-                status.value = getString(R.string.joyride_mic_permission)
+            try {
+                if (!bridge.isReady) {
+                    val ready = bridge.awaitReady(8000L)
+                    if (!ready) {
+                        val message = when (bridge.status.value) {
+                            ShizukuBridge.Status.PERMISSION_REQUIRED ->
+                                getString(R.string.shizuku_status_permission)
+                            ShizukuBridge.Status.NOT_INSTALLED,
+                            ShizukuBridge.Status.STOPPED,
+                            -> getString(R.string.joyride_shizuku_required)
+                            else -> getString(R.string.joyride_shizuku_connect_failed)
+                        }
+                        busy = false
+                        status.value = message
+                        renderHome()
+                        if (page == Page.HOME) show(Page.SETUP) else setupView?.showMessage(message)
+                        return@launch
+                    }
+                }
+                val granted = bridge.ensureOwnPermissions()
+                if (!granted) {
+                    busy = false
+                    status.value = getString(R.string.joyride_mic_permission)
+                    renderHome()
+                    return@launch
+                }
+                busy = false
+                status.value = null
                 renderHome()
-                return@launch
+                val intent = Intent(this@MainActivity, SkydiveForeground::class.java)
+                    .setAction(SkydiveForeground.ACTION_START)
+                startForegroundService(intent)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                busy = false
+                status.value = getString(R.string.joyride_error_prefix, e.message ?: "error")
+                renderHome()
             }
-            status.value = null
-            renderHome()
-            val intent = Intent(this@MainActivity, SkydiveForeground::class.java)
-                .setAction(SkydiveForeground.ACTION_START)
-            startForegroundService(intent)
         }
     }
 

@@ -121,7 +121,7 @@ class SkydiveForeground : Service() {
     override fun onCreate() {
         super.onCreate()
         settings = GeminiSettings(this)
-        bridge = ShizukuBridge(this)
+        bridge = ShizukuBridge.get(this)
         bridge.init()
         createNotificationChannel()
         initializeTts()
@@ -143,16 +143,11 @@ class SkydiveForeground : Service() {
 
         alive = true
         _current.value = this
-        enterForeground(getString(R.string.joyride_listening))
+        enterForeground(getString(R.string.shizuku_status_connecting))
         StartWidget.refresh(this)
 
         if (!settings.isConfigured) {
             updateStatus(getString(R.string.joyride_key_required))
-            end()
-            return START_NOT_STICKY
-        }
-        if (!bridge.isReady) {
-            updateStatus(getString(R.string.joyride_shizuku_required))
             end()
             return START_NOT_STICKY
         }
@@ -161,8 +156,30 @@ class SkydiveForeground : Service() {
             end()
             return START_NOT_STICKY
         }
-        updateStatus(getString(R.string.joyride_listening))
-        scheduleListeningRestart(350)
+        serviceScope.launch {
+            if (!isActive) return@launch
+            updateStatus(getString(R.string.shizuku_status_connecting))
+            if (!bridge.isReady) {
+                val ready = bridge.awaitReady(8000L)
+                if (!isActive) return@launch
+                if (!ready) {
+                    val message = when (bridge.status.value) {
+                        ShizukuBridge.Status.PERMISSION_REQUIRED ->
+                            getString(R.string.shizuku_status_permission)
+                        ShizukuBridge.Status.NOT_INSTALLED,
+                        ShizukuBridge.Status.STOPPED,
+                        -> getString(R.string.joyride_shizuku_required)
+                        else -> getString(R.string.joyride_shizuku_connect_failed)
+                    }
+                    updateStatus(message)
+                    end(message)
+                    return@launch
+                }
+            }
+            if (!isActive) return@launch
+            updateStatus(getString(R.string.joyride_listening))
+            scheduleListeningRestart(350)
+        }
         return START_NOT_STICKY
     }
 
@@ -231,7 +248,6 @@ class SkydiveForeground : Service() {
         }
         tts = null
         ttsReady = false
-        runCatching { bridge.close() }
         serviceScope.cancel()
     }
 

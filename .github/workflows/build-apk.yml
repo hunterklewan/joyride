@@ -49,9 +49,9 @@ jobs:
       - name: Package APK and checksum
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/Joyride-Gemini-0.2.0-arm64.apk
-          (cd dist && sha256sum Joyride-Gemini-0.2.0-arm64.apk > Joyride-Gemini-0.2.0-arm64.apk.sha256)
-          (cd dist && sha256sum -c Joyride-Gemini-0.2.0-arm64.apk.sha256)
+          cp app/build/outputs/apk/release/app-release.apk dist/Joyride-Gemini-0.2.1-arm64.apk
+          (cd dist && sha256sum Joyride-Gemini-0.2.1-arm64.apk > Joyride-Gemini-0.2.1-arm64.apk.sha256)
+          (cd dist && sha256sum -c Joyride-Gemini-0.2.1-arm64.apk.sha256)
           ls -lh dist
 
       - name: Upload APK artifact
@@ -68,7 +68,9 @@ jobs:
           set -euo pipefail
           notes="$RUNNER_TEMP/notes.md"
           cat > "$notes" <<'EOF'
-          ## Joyride Gemini 0.2.0
+          ## Joyride Gemini 0.2.1
+
+          แก้บั๊ก Shizuku: release build เดิมถูก R8 ย่อชื่อ UserService ทำให้เชื่อมต่อไม่ติดและขึ้นให้เชื่อมต่อ Shizuku ซ้ำ; รอบนี้เพิ่ม ProGuard keep rules และให้ Activity กับ service ใช้ Shizuku bridge ตัวเดียวกันพร้อมรอเชื่อมต่ออัตโนมัติ
 
           แอป Joyride เวอร์ชัน Gemini + Shizuku:
           - ใช้ Gemini API key ของผู้ใช้ (ค่าเริ่มต้นโมเดล Gemini 4 Lite `gemini-4-flash-lite`)
@@ -77,21 +79,21 @@ jobs:
           - กรอกคีย์และกดอนุญาต Shizuku ครั้งเดียว; แอปขอสิทธิ์ไมค์/การแจ้งเตือน/วาดทับหน้าจอให้เองผ่าน Shizuku
 
           ### ติดตั้ง
-          - ไฟล์ `Joyride-Gemini-0.2.0-arm64.apk` เซ็นด้วย debug key ของ CI
+          - ไฟล์ `Joyride-Gemini-0.2.1-arm64.apk` เซ็นด้วย debug key ของ CI
           - package id `inc.fun.joyride.gemini` จึงติดตั้งคู่กับ Joyride เดิมได้
           - ต้องมีแอป Shizuku และเปิดบริการ Shizuku ก่อนกดเริ่มใช้งาน
           - ต้องมี Gemini API key จาก Google AI Studio
 
           ### หมายเหตุ
-          - ตรวจสอบ `sha256sum -c Joyride-Gemini-0.2.0-arm64.apk.sha256` ก่อนติดตั้ง
+          - ตรวจสอบ `sha256sum -c Joyride-Gemini-0.2.1-arm64.apk.sha256` ก่อนติดตั้ง
           - หาก Google ใช้ชื่อโมเดล Lite อื่น สามารถแก้ชื่อโมเดลในหน้าตั้งค่าหรือใส่ `gemini-4-lite` ได้
           EOF
-          tag="joyride-gemini-v0.2.0-$GITHUB_RUN_NUMBER"
+          tag="joyride-gemini-v0.2.1-$GITHUB_RUN_NUMBER"
           gh release create "$tag" \
-            dist/Joyride-Gemini-0.2.0-arm64.apk \
-            dist/Joyride-Gemini-0.2.0-arm64.apk.sha256 \
+            dist/Joyride-Gemini-0.2.1-arm64.apk \
+            dist/Joyride-Gemini-0.2.1-arm64.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --latest \
-            --title "Joyride Gemini 0.2.0 · Gemini 4 Lite + Shizuku" \
+            --title "Joyride Gemini 0.2.1 · Gemini 4 Lite + Shizuku" \
             --notes-file "$notes"
