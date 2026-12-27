@@ -21,8 +21,6 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     sourceSets.named("main") {
-        java.directories.add("../kernel/service/src")
-        kotlin.directories.add("../kernel/service/src")
         assets.directories.add("../kernel/runtime")
     }
     compileOptions {

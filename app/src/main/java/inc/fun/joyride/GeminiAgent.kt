@@ -1,6 +1,7 @@
 package inc.`fun`.joyride
 
 import android.content.Context
+import inc.`fun`.joyride.shizuku.ShizukuBridge
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -70,9 +71,8 @@ internal class GeminiAgent(
                 }
 
                 val outcomes = JSONArray()
-                for (i in 0 until actions.length()) {
+                for (item in actions) {
                     coroutineContext.ensureActive()
-                    val item = actions.optJSONObject(i) ?: continue
                     val result = JSONObject().apply {
                         put("action", item.optString("type"))
                         put("ok", execute(item, screenshot.width, screenshot.height))

@@ -310,8 +310,9 @@ class MainActivity : ComponentActivity() {
             mainExecutor,
         ) { result ->
             when (result) {
-                StatusBarManager.TILE_ADDED, StatusBarManager.TILE_NOT_ADDED -> Unit
-                StatusBarManager.TILE_ALREADY_ADDED -> Toast.makeText(this, R.string.tile_already_added, Toast.LENGTH_SHORT).show()
+                // StatusBarManager.TILE_ADDED (0), TILE_NOT_ADDED (1), TILE_ALREADY_ADDED (2)
+                0, 1 -> Unit
+                2 -> Toast.makeText(this, R.string.tile_already_added, Toast.LENGTH_SHORT).show()
                 else -> Toast.makeText(this, R.string.manual_tile, Toast.LENGTH_SHORT).show()
             }
         }
