@@ -24,8 +24,7 @@ internal class GeminiAgent(
     suspend fun runCommand(command: String): Boolean {
         val conversation = JSONArray()
         var lastSpoken = ""
-        var screenshot = bridge.captureScreenBitmap()
-        if (screenshot == null) {
+        var screenshot = bridge.captureScreenBitmap() ?: run {
             onStatus("จับภาพหน้าจอผ่าน Shizuku ไม่สำเร็จ")
             speak("ขอโทษค่ะ จับภาพหน้าจอไม่สำเร็จ")
             return false
