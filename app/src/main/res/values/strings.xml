@@ -93,7 +93,7 @@
     <string name="gemini_voice_audio_failed">เปิดลำโพงเล่นเสียงไม่สำเร็จ</string>
     <string name="voice_session_started">เริ่มเซสชันแล้ว</string>
     <string name="joyride_pause_ack">พักจอยแล้วค่ะ ไมค์ว่างแล้ว กดฟังต่อเมื่อพร้อม</string>
-    <string name="joyride_mic_paused">พักจอยอยู่ — แตะ 'ฟังต่อ' เพื่อกลับมาฟังจอย</string>
+    <string name="joyride_mic_paused">พักจอยอยู่ — แตะ ฟังต่อ เพื่อกลับมาฟังจอย</string>
     <string name="joyride_mic_pause">พักไมค์</string>
     <string name="joyride_mic_resume">ฟังต่อ</string>
 </resources>
