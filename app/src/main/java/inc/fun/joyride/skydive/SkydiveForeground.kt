@@ -52,6 +52,7 @@ class SkydiveForeground : Service() {
     private var processing = false
     private var alive = false
     private var cleaned = false
+    private var awake = false
     private var agentJob: Job? = null
 
     var muted: Boolean = false
@@ -68,7 +69,9 @@ class SkydiveForeground : Service() {
 
     private val recognitionListener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
-            if (isActive) updateStatus(getString(R.string.joyride_listening))
+            if (isActive) {
+                updateStatus(getString(if (awake) R.string.joyride_listening else R.string.joyride_standby))
+            }
         }
 
         override fun onBeginningOfSpeech() = Unit
@@ -113,7 +116,7 @@ class SkydiveForeground : Service() {
             if (text.isEmpty()) {
                 scheduleListeningRestart(300)
             } else {
-                handleCommand(text)
+                handleRecognized(text)
             }
         }
     }
@@ -177,7 +180,8 @@ class SkydiveForeground : Service() {
                 }
             }
             if (!isActive) return@launch
-            updateStatus(getString(R.string.joyride_listening))
+            awake = false
+            updateStatus(getString(R.string.joyride_standby))
             scheduleListeningRestart(350)
         }
         return START_NOT_STICKY
@@ -201,7 +205,12 @@ class SkydiveForeground : Service() {
             if (isActive && !processing && pendingUtterances.get() == 0) {
                 scheduleListeningRestart(150)
             }
-            updateStatus(getString(if (processing) R.string.working else R.string.joyride_listening))
+            val message = when {
+                processing -> R.string.working
+                awake -> R.string.joyride_listening
+                else -> R.string.joyride_standby
+            }
+            updateStatus(getString(message))
         }
     }
 
@@ -396,16 +405,17 @@ class SkydiveForeground : Service() {
             updateStatus("SpeechRecognizer ไม่พร้อมใช้งานบนเครื่องนี้")
             return
         }
+        val language = if (awake) "th-TH" else "en-US"
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "th-TH")
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "th-TH")
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language)
             .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
         listening = true
         try {
             engine.startListening(intent)
-            updateStatus(getString(R.string.joyride_listening))
+            updateStatus(getString(if (awake) R.string.joyride_listening else R.string.joyride_standby))
         } catch (_: Exception) {
             listening = false
             scheduleListeningRestart(900)
@@ -421,6 +431,36 @@ class SkydiveForeground : Service() {
         if (!isActive) return
         mainHandler.removeCallbacks(restartListeningTask)
         mainHandler.postDelayed(restartListeningTask, delayMs)
+    }
+
+    private fun handleRecognized(text: String) {
+        if (!awake) {
+            if (WakePhrases.isWake(text)) {
+                awake = true
+                stopListeningInternal()
+                updateStatus(getString(R.string.joyride_listening))
+                speak(getString(R.string.joyride_wake_ack))
+            } else {
+                scheduleListeningRestart(250)
+            }
+            return
+        }
+        if (WakePhrases.isClose(text)) {
+            sleepFromVoice()
+            return
+        }
+        if (WakePhrases.isWake(text)) {
+            scheduleListeningRestart(250)
+            return
+        }
+        handleCommand(text)
+    }
+
+    private fun sleepFromVoice() {
+        awake = false
+        stopListeningInternal()
+        updateStatus(getString(R.string.joyride_standby))
+        speak(getString(R.string.joyride_sleep_ack))
     }
 
     private fun handleCommand(command: String) {
