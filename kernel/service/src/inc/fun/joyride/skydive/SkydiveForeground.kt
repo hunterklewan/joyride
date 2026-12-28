@@ -125,7 +125,7 @@ class SkydiveForeground : Service() {
             voice = GeminiLiveVoice(this).also { it.start(settings.apiKey, settings.model) }
             scope.launch {
                 if (!bridge.awaitReady(8000L)) {
-                    if (active === this) {
+                    if (active === this@SkydiveForeground) {
                         val status = bridge.status.value
                         val message = when (status) {
                             ShizukuBridge.Status.PERMISSION_REQUIRED -> getString(R.string.shizuku_status_permission)
@@ -138,10 +138,10 @@ class SkydiveForeground : Service() {
                     return@launch
                 }
                 if (!bridge.ensureOwnPermissions()) {
-                    if (active === this) end(getString(R.string.joyride_mic_permission))
+                    if (active === this@SkydiveForeground) end(getString(R.string.joyride_mic_permission))
                     return@launch
                 }
-                if (active !== this) return@launch
+                if (active !== this@SkydiveForeground) return@launch
                 generation = ++serial
                 try {
                     bridge.keyEvent(KeyEvent.KEYCODE_HOME)
