@@ -66,7 +66,24 @@ internal object WakePhrases {
         "ปิดการทำงาน",
     )
 
+    private val pauseAliases = setOf(
+        "pausejoy",
+        "pausejoyride",
+        "holdjoy",
+        "holdonjoy",
+        "standbyjoy",
+        "พักจอย",
+        "พักจอยด์",
+        "พักก่อนจอย",
+        "หยุดจอย",
+        "หยุดฟังจอย",
+        "หยุดฟัง",
+        "พักการทำงาน",
+    )
+
     fun isWake(raw: String): Boolean = matches(normalize(raw), wakeAliases)
+
+    fun isPause(raw: String): Boolean = matches(normalize(raw), pauseAliases)
 
     fun isClose(raw: String): Boolean = matches(normalize(raw), closeAliases)
 

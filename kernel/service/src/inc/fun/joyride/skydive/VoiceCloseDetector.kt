@@ -17,12 +17,13 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 /**
- * Listens for "close joy"/"ปิดจอย" on PCM captured by WebRTC by feeding a local
+ * Listens for "pause joy"/"พักจอย" and "close joy"/"ปิดจอย" on PCM captured by WebRTC by feeding a local
  * SpeechRecognizer through a ParcelFileDescriptor pipe. No microphone is opened by
  * the recognizer and no network/API quota is used while listening.
  */
 internal class VoiceCloseDetector(
     private val context: Context,
+    private val onPause: (String) -> Unit,
     private val onClose: (String) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -187,6 +188,15 @@ internal class VoiceCloseDetector(
             override fun onResults(results: Bundle?) {
                 if (!running || triggered) return
                 val texts = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                val pause = texts.firstOrNull { WakePhrases.isPause(it) }
+                if (pause != null) {
+                    triggered = true
+                    Log.i(TAG, "Pause phrase detected: ${pause.take(60)}")
+                    teardownRecognizer()
+                    running = false
+                    onPause(pause)
+                    return
+                }
                 val match = texts.firstOrNull { WakePhrases.isClose(it) }
                 if (match != null) {
                     triggered = true

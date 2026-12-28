@@ -159,16 +159,31 @@ class SkydiveForeground : Service() {
                 narrator = voiceClient
                 voiceClient.start(settings.apiKey, settings.model)
                 if (task.isEmpty()) {
-                    closeDetector = VoiceCloseDetector(this@SkydiveForeground) { phrase ->
-                        if (active === this@SkydiveForeground) {
-                            main.post {
-                                if (active === this@SkydiveForeground) {
-                                    Log.i("Joyride", "Closed by voice: ${phrase.take(40)}")
-                                    end(getString(R.string.joyride_sleep_ack))
+                    closeDetector = VoiceCloseDetector(
+                        context = this@SkydiveForeground,
+                        onPause = { phrase ->
+                            if (active === this@SkydiveForeground) {
+                                main.post {
+                                    if (active === this@SkydiveForeground) {
+                                        Log.i("Joyride", "Paused by voice: ${phrase.take(40)}")
+                                        JoyWakeService.active?.pauseFromVoice()
+                                        end(getString(R.string.joyride_pause_ack))
+                                    }
                                 }
                             }
-                        }
-                    }.also { it.start() }
+                        },
+                        onClose = { phrase ->
+                            if (active === this@SkydiveForeground) {
+                                main.post {
+                                    if (active === this@SkydiveForeground) {
+                                        Log.i("Joyride", "Closed by voice: ${phrase.take(40)}")
+                                        JoyWakeService.active?.closeFromVoice()
+                                        end(getString(R.string.joyride_sleep_ack))
+                                    }
+                                }
+                            }
+                        },
+                    ).also { it.start() }
                 }
                 generation = ++serial
                 try {

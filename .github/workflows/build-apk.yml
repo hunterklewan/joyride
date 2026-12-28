@@ -60,9 +60,9 @@ jobs:
       - name: Package APK and checksum
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/Joyride-Gemini-0.3.2-live-arm64.apk
-          (cd dist && sha256sum Joyride-Gemini-0.3.2-live-arm64.apk > Joyride-Gemini-0.3.2-live-arm64.apk.sha256)
-          (cd dist && sha256sum -c Joyride-Gemini-0.3.2-live-arm64.apk.sha256)
+          cp app/build/outputs/apk/release/app-release.apk dist/Joyride-Gemini-0.3.3-live-arm64.apk
+          (cd dist && sha256sum Joyride-Gemini-0.3.3-live-arm64.apk > Joyride-Gemini-0.3.3-live-arm64.apk.sha256)
+          (cd dist && sha256sum -c Joyride-Gemini-0.3.3-live-arm64.apk.sha256)
           ls -lh dist
 
       - name: Upload APK artifact
@@ -79,33 +79,32 @@ jobs:
           set -euo pipefail
           notes="$RUNNER_TEMP/notes.md"
           cat > "$notes" <<'EOF'
-          ## Joyride Gemini 0.3.2 Live
+          ## Joyride Gemini 0.3.3 Live
 
-          เพิ่มโหมดปลุก/พักด้วยเสียงแบบไม่กินโควตา OpenAI Skydive:
-          - กด **Start** เพื่อเข้าโหมดพัก (standby) — จะฟังเฉพาะเสียงในเครื่อง (`SpeechRecognizer`) ไม่เชื่อม OpenAI หรือ Gemini จึงไม่กินโควตาทั้งคู่
-          - พูด **"open joy" / "เปิดจอย"** เพื่อปลุกและเริ่มเซสชัน OpenAI Skydive เดิมทันที (畫面/แตะผ่าน Shizuku, เสียงพูด Gemini 4 Live)
-          - ระหว่างใช้งาน พูด **"close joy" / "ปิดจอย"** แล้วระบบจะจบเซสชัน OpenAI Skydive ทันทีและกลับไปพักรอคำปลุก; ไม่เปลืองโควตา Skydive
-          - ระหว่างใช้งานจะดักเสียงไมโครโฟนจาก WebRTC ไปตรวจคำสั่งปิดในเครื่องผ่าน pipe (`EXTRA_AUDIO_SOURCE`) โดยไม่เปิดไมค์ซ้อนและไม่เรียกคลาวด์
-          - ปุ่ม Stop / ไทล์ Quick Settings / ปุ่มใน notification จะหยุดทั้งโหมดพักและเซสชันที่กำลังทำงาน
+          แยกคำสั่งเสียง **พักจอย** กับ **ปิดจอย** และเพิ่มปุ่มพักไมค์สำหรับพิมพ์เสียง:
+          - **open joy / เปิดจอย** — ปลุกจาก standby เริ่มเซสชัน OpenAI Skydive ตามเดิม
+          - **พักจอย / pause joy** — พักการฟัง หยุดเซสชัน OpenAI Skydive และคืนไมค์ให้คีย์บอร์ดพิมพ์เสียงหรือแอปอื่น แต่ยังคงแจ้งเตือนไว้ กด **ฟังต่อ** เพื่อกลับมา standby
+          - **ปิดจอย / close joy** — ปิดจริงทั้งเซสชัน OpenAI Skydive และตัวฟัง standby ปล่อยไมค์ ลบแจ้งเตือน ไม่กินโควตา ต้องกด Start/วิดเจ็ตเพื่อเปิดใหม่
+          - บนแจ้งเตือนเพิ่มปุ่ม **พักไมค์ / ฟังต่อ** และ Stop ใช้ได้ทั้งตอน standby และตอนกำลังทำงาน
+          - ระหว่าง standby ใช้การรู้จำเสียงในเครื่องเท่านั้น ไม่เรียก OpenAI/Gemini จึงไม่กินโควต้าของ Skydive หรือ Gemini
 
-          การทำงานหลักยังเหมือน 0.3.1:
-          - OpenAI Skydive (ChatGPT login + WebRTC) เป็นสมองและเลือกจุดแตะจากภาพหน้าจอ
-          - Shizuku เป็นตา/มือ (`screencap -p`, `input tap/swipe/keyevent/text`) ไม่มี MediaProjection consent และไม่มี Accessibility
-          - Gemini 4 Live (`gemini-4-live`) พูดบรรยาย label/สถานะจาก Skydive ด้วย Gemini API key ของผู้ใช้เท่านั้น
-          - มีลูกศรชี้ตำแหน่งกดและแบนเนอร์ข้อความบนหน้าจอ (TYPE_APPLICATION_OVERLAY ผ่านสิทธิ์ Shizuku)
+          การทำงานหลักยังเป็น OpenAI Skydive เหมือนเดิม (ChatGPT login, WebRTC, เลือกจุดแตะจากภาพหน้าจอ) ใช้ Shizuku จับภาพ `screencap -p` และสั่ง `input` โดยไม่ต้องอนุญาตแคปจอหรือ Accessibility และใช้ Gemini 4 Live (`gemini-4-live`) อ่าน label/สถานะเป็นเสียงพูดภาษาไทยเท่านั้น
 
           ### ติดตั้ง
-          - ไฟล์ `Joyride-Gemini-0.3.2-live-arm64.apk` เซ็นด้วยคีย์ถาวรของโปรเจกต์ (ติดตั้งทับ 0.3.1/0.3.0/0.2.x ได้)
+          - ไฟล์ `Joyride-Gemini-0.3.3-live-arm64.apk` เซ็นด้วยคีย์ถาวรของโปรเจกต์ ติดตั้งทับ 0.2.2 / 0.2.3 / 0.3.0 / 0.3.1 / 0.3.2 ได้ ข้อมูลและสิทธิ์ Shizuku เดิมยังอยู่
           - package id `inc.fun.joyride.gemini`
-          - ต้องมี Shizuku ทำงานและอนุญาต Joyride, ChatGPT ที่ใช้ Skydive ได้, และ Gemini API key
-          - ยังไม่ได้ทดสอบบนอุปกรณ์จริง; หากปลุกไม่ทำงานให้ตรวจสิทธิ์ไมโครโฟน/Shizuku และข้อความแจ้งเตือน
+          - ต้องมีแอป Shizuku ทำงานและอนุญาต Joyride, ChatGPT Pro ที่ใช้ Skydive ได้, และ Gemini API key จาก Google AI Studio
+
+          ### หมายเหตุ
+          - ตรวจสอบ `sha256sum -c Joyride-Gemini-0.3.3-live-arm64.apk.sha256` ก่อนติดตั้ง
+          - ยังไม่ได้ทดสอบบนอุปกรณ์จริงในรอบนี้; หากฟังคำสั่งไม่ติด ให้เช็กไมค์/สิทธิ์ offline speech และการอนุญาต Shizuku
           EOF
-          tag="joyride-gemini-v0.3.2-live-$GITHUB_RUN_NUMBER"
+          tag="joyride-gemini-v0.3.3-live-$GITHUB_RUN_NUMBER"
           gh release create "$tag" \
-            dist/Joyride-Gemini-0.3.2-live-arm64.apk \
-            dist/Joyride-Gemini-0.3.2-live-arm64.apk.sha256 \
+            dist/Joyride-Gemini-0.3.3-live-arm64.apk \
+            dist/Joyride-Gemini-0.3.3-live-arm64.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --latest \
-            --title "Joyride Gemini 0.3.1 Live · OpenAI Skydive + Shizuku + Gemini 4 Live voice" \
+            --title "Joyride Gemini 0.3.3 Live · Wake/Sleep + Mic Pause + OpenAI Skydive + Shizuku + Gemini 4 Live voice" \
             --notes-file "$notes"
