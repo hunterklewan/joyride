@@ -1,5 +1,7 @@
 package inc.`fun`.joyride.shizuku
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -8,7 +10,9 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.Settings
@@ -296,6 +300,37 @@ class ShizukuBridge(private val context: Context) {
             } ?: false
         }
 
+    suspend fun injectMotionEvent(action: String, x: Int, y: Int): Boolean = withContext(Dispatchers.IO) {
+        val service = activeServiceOrNull() ?: return@withContext false
+        withTimeoutOrNull(1900) {
+            runCatching { service.injectMotionEvent(action, x, y) }
+                .onFailure { handleRemoteFailure(it) }.getOrDefault(false)
+        } ?: false
+    }
+
+    suspend fun keyCombination(metaKeyCode: Int, keyCode: Int): Boolean = withContext(Dispatchers.IO) {
+        val service = activeServiceOrNull() ?: return@withContext false
+        withTimeoutOrNull(1800) {
+            runCatching { service.injectKeyCombination(metaKeyCode, keyCode) }
+                .onFailure { handleRemoteFailure(it) }.getOrDefault(false)
+        } ?: false
+    }
+
+    suspend fun pasteText(text: String): Boolean {
+        val copied = withContext(Dispatchers.Main) {
+            runCatching {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("joyride", text))
+                true
+            }.getOrDefault(false)
+        }
+        if (copied) {
+            val pasted = keyEvent(279)
+            if (pasted) return true
+        }
+        return injectAsciiText(text)
+    }
+
     suspend fun keyEvent(keyCode: Int): Boolean = withContext(Dispatchers.IO) {
         val service = activeServiceOrNull() ?: return@withContext false
         withTimeoutOrNull(1700) {
@@ -308,6 +343,19 @@ class ShizukuBridge(private val context: Context) {
         withTimeoutOrNull(2300) {
             runCatching { service.injectAsciiText(text) }.onFailure { handleRemoteFailure(it) }.getOrDefault(false)
         } ?: false
+    }
+
+    suspend fun launchAllApps(packageName: String): Boolean {
+        if (!packageName.matches(Regex("[A-Za-z0-9._]+"))) return false
+        val result = runAllowed(
+            arrayOf(
+                "am", "start",
+                "-a", "android.intent.action.ALL_APPS",
+                "-p", packageName,
+            ),
+            2600,
+        )
+        return !result.isNullOrBlank() && !result.startsWith("ERR:")
     }
 
     suspend fun launchPackageViaAm(packageName: String): Boolean {

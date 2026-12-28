@@ -60,9 +60,9 @@ jobs:
       - name: Package APK and checksum
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/Joyride-Gemini-0.2.3-arm64.apk
-          (cd dist && sha256sum Joyride-Gemini-0.2.3-arm64.apk > Joyride-Gemini-0.2.3-arm64.apk.sha256)
-          (cd dist && sha256sum -c Joyride-Gemini-0.2.3-arm64.apk.sha256)
+          cp app/build/outputs/apk/release/app-release.apk dist/Joyride-Gemini-0.3.0-live-arm64.apk
+          (cd dist && sha256sum Joyride-Gemini-0.3.0-live-arm64.apk > Joyride-Gemini-0.3.0-live-arm64.apk.sha256)
+          (cd dist && sha256sum -c Joyride-Gemini-0.3.0-live-arm64.apk.sha256)
           ls -lh dist
 
       - name: Upload APK artifact
@@ -79,41 +79,30 @@ jobs:
           set -euo pipefail
           notes="$RUNNER_TEMP/notes.md"
           cat > "$notes" <<'EOF'
-          ## Joyride Gemini 0.2.3
+          ## Joyride Gemini 0.3.0 Live
 
-          เพิ่มโหมดปลุก/พักด้วยเสียง:
-          - กด Start หนึ่งครั้งเพื่อให้ Joyride เฝ้าฟังในโหมดพัก (สถานะ "พักอยู่ — พูด \"open joy\" เพื่อปลุก")
-          - พูด **"open joy"** เพื่อปลุก จอยจะตอบ "จอยพร้อมค่ะ" แล้วรับคำสั่งภาษาไทยได้ตามปกติ
-          - พูด **"close joy"** หรือ **"ปิดจอย"** เพื่อให้จอยหลับและกลับไปรอฟัง "open joy" อีกครั้ง
-          - ต้องแตะปุ่ม Stop ในแอปหรือการแจ้งเตือนเพื่อปิด service เต็มรูปแบบ
-          - ขณะพักจะฟังภาษาอังกฤษเพื่อจับ "open joy" และหลังปลุกจะสลับเป็นภาษาไทยสำหรับคำสั่ง
-
-          แก้บั๊ก Shizukuจาก 0.2.2: ProGuard keep rules, ใช้ Shizuku bridge ตัวเดียวกัน และรอเชื่อมต่ออัตโนมัติ
-
-          แอป Joyride เวอร์ชัน Gemini + Shizuku:
-          - ใช้ Gemini API key ของผู้ใช้ (ค่าเริ่มต้นโมเดล Gemini 4 Lite `gemini-4-flash-lite`)
-          - พูดคุยด้วยเสียงภาษาไทย/อังกฤษ: SpeechRecognizer ฟังคำสั่ง + TextToSpeech พูดตอบ
-          - ทำงานผ่าน Shizuku เท่านั้น: `screencap` จับภาพหน้าจอและ `input` แตะ/ปัด/พิมพ์/กดปุ่ม โดยไม่ต้องอนุญาต MediaProjection หรือ Accessibility
-          - กรอกคีย์และกดอนุญาต Shizuku ครั้งเดียว; แอปขอสิทธิ์ไมค์/การแจ้งเตือน/วาดทับหน้าจอให้เองผ่าน Shizuku
+          กลับมาใช้การทำงานหลักเป็น **OpenAI Skydive เหมือนเดิม** (ลงชื่อ ChatGPT, WebRTC, ส่งภาพหน้าจอ, สั่งงานมือถือ) และให้ **Gemini 4 Live (`gemini-4-live`)** เป็นเสียงพูดตอบเท่านั้น:
+          - ลบ MediaProjection/Screen consent และ Accessibility ออกทั้งหมด; ใช้ **Shizuku** จับภาพหน้าจอด้วย `screencap -p` แล้วส่งเป็นวิดีโอให้ OpenAI Skydive และสั่งแตะ/ปัด/พิมพ์/กดปุ่มด้วย `input` ผ่าน Shizuku
+          - OpenAI Skydive ยังเป็นสมองเลือกตำแหน่งกดจากภาพหน้าจอเหมือนเดิม; ทุกพิกเซลอ้างอิงภาพเต็มหน้าจอแล้วสเกลเป็นพิกัดจริงเพื่อ `input tap/swipe/keyevent/text`
+          - ข้อความ label/สถานะจาก Skydive ถูกส่งให้ Gemini 4 Live WebSocket (BidiGenerateContent) พูดเป็นเสียงไทย 24kHz ผ่าน AudioTrack
+          - หน้าตั้งค่าเก็บ Gemini API key (เข้ารหัส AndroidKeyStore) + สถานะ/อนุญาต Shizuku; ต้องลงชื่อ ChatGPT, ใส่ Gemini API key, อนุญาต Shizuku และมี OpenAI Skydive access
+          - รองรับ widget/quick settings เดิม, ปุ่ม mute, หยุดผ่าน notification
 
           ### ติดตั้ง
-          - ไฟล์ `Joyride-Gemini-0.2.3-arm64.apk` เซ็นด้วยคีย์ถาวรของโปรเจกต์
-          - package id `inc.fun.joyride.gemini` จึงติดตั้งคู่กับ Joyride เดิมได้
-          - เซ็นด้วยคีย์ถาวรของโปรเจกต์ (ถ้าเคยลง 0.2.0/0.2.1 ให้ถอนการติดตั้งก่อนหนึ่งครั้ง เพราะคีย์เดิมสร้างใหม่ทุกบิลด์; หลังจากนี้ลงทับได้เลย)
-          - ต้องมีแอป Shizuku และเปิดบริการ Shizuku ก่อนกดเริ่มใช้งาน
-          - ต้องมี Gemini API key จาก Google AI Studio
-          - ต้องเปิด service ด้วยการกด Start หนึ่งครั้งก่อนใช้คำปลุก (ไม่เริ่มเองหลังรีบูต)
+          - ไฟล์ `Joyride-Gemini-0.3.0-live-arm64.apk` เซ็นด้วยคีย์ถาวรของโปรเจกต์ (ติดตั้งทับ 0.2.2/0.2.3 ได้ ข้อมูลและสิทธิ์ Shizuku เดิมยังอยู่)
+          - package id `inc.fun.joyride.gemini`
+          - ต้องมีแอป Shizuku เปิดทำงานและอนุญาต Joyride, ChatGPT Pro ที่ใช้ Skydive ได้, และ Gemini API key จาก Google AI Studio
 
           ### หมายเหตุ
-          - ตรวจสอบ `sha256sum -c Joyride-Gemini-0.2.3-arm64.apk.sha256` ก่อนติดตั้ง
-          - หาก Google ใช้ชื่อโมเดล Lite อื่น สามารถแก้ชื่อโมเดลในหน้าตั้งค่าหรือใส่ `gemini-4-lite` ได้
+          - ตรวจสอบ `sha256sum -c Joyride-Gemini-0.3.0-live-arm64.apk.sha256` ก่อนติดตั้ง
+          - ยังไม่ได้ทดสอบบนอุปกรณ์จริงในรอบนี้; หากเสียง Gemini Live ไม่ดัง ลองเช็ก API key/โควตา Gemini และเน็ต
           EOF
-          tag="joyride-gemini-v0.2.3-$GITHUB_RUN_NUMBER"
+          tag="joyride-gemini-v0.3.0-live-$GITHUB_RUN_NUMBER"
           gh release create "$tag" \
-            dist/Joyride-Gemini-0.2.3-arm64.apk \
-            dist/Joyride-Gemini-0.2.3-arm64.apk.sha256 \
+            dist/Joyride-Gemini-0.3.0-live-arm64.apk \
+            dist/Joyride-Gemini-0.3.0-live-arm64.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --latest \
-            --title "Joyride Gemini 0.2.3 · Wake \"open joy\" + Gemini 4 Lite + Shizuku" \
+            --title "Joyride Gemini 0.3.0 Live · OpenAI Skydive + Shizuku + Gemini 4 Live voice" \
             --notes-file "$notes"

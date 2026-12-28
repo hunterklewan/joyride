@@ -13,4 +13,5 @@ interface IJoyrideShellService {
     boolean injectAsciiText(String text) = 7;
     String runAllowedCommand(in String[] args, int timeoutMs) = 8;
     String grantAllOwnPermissions() = 9;
+    boolean injectMotionEvent(String action, int x, int y) = 10;
 }

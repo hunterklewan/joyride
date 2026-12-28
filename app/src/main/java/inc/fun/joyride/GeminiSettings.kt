@@ -25,7 +25,14 @@ internal class GeminiSettings(context: Context) {
         }
 
     var model: String
-        get() = prefs.getString(KEY_MODEL, null)?.takeIf { it.isNotBlank() } ?: DEFAULT_MODEL
+        get() {
+            val stored = prefs.getString(KEY_MODEL, null)?.trim().orEmpty()
+            if (stored.isEmpty() || stored == "gemini-4-flash-lite" || stored == "gemini-4-lite") {
+                prefs.edit().putString(KEY_MODEL, DEFAULT_MODEL).apply()
+                return DEFAULT_MODEL
+            }
+            return stored
+        }
         set(value) {
             val cleaned = value.trim().ifEmpty { DEFAULT_MODEL }
             prefs.edit().putString(KEY_MODEL, cleaned).apply()
@@ -75,7 +82,7 @@ internal class GeminiSettings(context: Context) {
     }
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-4-flash-lite"
+        const val DEFAULT_MODEL = "gemini-4-live"
         private const val KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "joyride.gemini.key"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

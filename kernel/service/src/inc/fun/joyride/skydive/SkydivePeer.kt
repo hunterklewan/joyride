@@ -1,10 +1,10 @@
 package inc.`fun`.joyride.skydive
 
 import android.content.*
-import android.media.projection.MediaProjection
 import android.os.*
 import android.util.Log
 import inc.`fun`.joyride.ChatLogin
+import inc.`fun`.joyride.shizuku.ShizukuBridge
 import kotlinx.coroutines.*
 import org.webrtc.audio.JavaAudioDeviceModule
 import org.json.JSONObject
@@ -40,7 +40,7 @@ internal class Description : SdpObserver {
 }
 
 internal class SkydivePeer(private val owner: SkydiveForeground, private val task: String,
-    private val permission: Intent, private var size: Pair<Int, Int>) : AutoCloseable {
+    private var size: Pair<Int, Int>) : AutoCloseable {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "Skydive-WebRTC") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(worker + SupervisorJob())
@@ -54,8 +54,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
     private var track: VideoTrack? = null
     private var audio: AudioSource? = null
     private var mic: AudioTrack? = null
-    private var texture: SurfaceTextureHelper? = null
-    private var capture: ScreenCapturerAndroid? = null
+    private var capture: ShizukuVideoCapturer? = null
     @Volatile private var channel: DataChannel? = null
     @Volatile private var exchange: SkydiveSignaling? = null
     @Volatile private var closed = false
@@ -210,20 +209,13 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
         scope.launch {
             try {
                 if (closed) return@launch
-                val capturer = ScreenCapturerAndroid(permission, object : MediaProjection.Callback() {
-                    override fun onStop() = finish(null)
-                    override fun onCapturedContentResize(width: Int, height: Int) {
-                        main.post { if (!closed) owner.observe() }
-                    }
-                })
-                val helper = SurfaceTextureHelper.create("Skydive-screen", egl!!.eglBaseContext)
-                texture = helper
                 val sink = video!!.capturerObserver
-                capturer.initialize(helper, owner, object : CapturerObserver by sink {
-                    override fun onFrameCaptured(frame: VideoFrame) {
-                        if (live && !closed && owner.generation >= 0) sink.onFrameCaptured(frame)
-                    }
-                })
+                val capturer = ShizukuVideoCapturer(
+                    bridge = ShizukuBridge.get(owner),
+                    canSend = { live && !closed && owner.generation >= 0 },
+                    onFailure = { finish(it) },
+                )
+                capturer.initialize(null, owner, sink)
                 capture = capturer
                 live = true
                 capturer.startCapture(size.first, size.second, SkydiveVideo.MAX_FPS)
@@ -250,7 +242,6 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
             mic?.dispose()
             audio?.dispose()
             video?.dispose()
-            texture?.dispose()
             factory?.dispose()
             egl?.release()
             worker.close()

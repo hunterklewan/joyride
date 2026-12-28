@@ -5,22 +5,20 @@ android {
     compileSdk = 37
     // F-Droid requires the APK signature block to omit Play dependency metadata.
     dependenciesInfo { includeInApk = false }
-    buildFeatures {
-        aidl = true
-        buildConfig = true
-    }
     // Package native libraries unchanged so builds match with or without the NDK.
     packaging.jniLibs.keepDebugSymbols += "**/*.so"
     defaultConfig {
         applicationId = "inc.fun.joyride.gemini"
         minSdk = 33
         targetSdk = 37
-        versionCode = 32
-        versionName = "0.2.3-gemini"
+        versionCode = 33
+        versionName = "0.3.0-live"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     sourceSets.named("main") {
+        java.directories.add("../kernel/service/src")
+        kotlin.directories.add("../kernel/service/src")
         assets.directories.add("../kernel/runtime")
     }
     compileOptions {
@@ -28,23 +26,26 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     val releaseStore = providers.environmentVariable("JOYRIDE_KEYSTORE").orNull
-    val releasePassword = providers.environmentVariable("JOYRIDE_KEYSTORE_PASSWORD").orNull
-    val hasReleaseSigning = releaseStore != null && releasePassword != null
-    if (hasReleaseSigning) {
+    val releasePass = providers.environmentVariable("JOYRIDE_KEYSTORE_PASSWORD").orNull
+    if (releaseStore != null && releasePass != null) {
         signingConfigs.create("prototype") {
-            storeFile = file(releaseStore!!)
-            storePassword = releasePassword
-            keyAlias = "joyride"
-            keyPassword = releasePassword
             storeType = "PKCS12"
+            storeFile = file(releaseStore)
+            storePassword = releasePass
+            keyAlias = "joyride"
+            keyPassword = releasePass
         }
+    }
+    buildFeatures {
+        aidl = true
+        buildConfig = true
     }
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("prototype") else signingConfig = signingConfigs.getByName("debug")
+            if (releaseStore != null && releasePass != null) signingConfig = signingConfigs.getByName("prototype")
         }
         debug { applicationIdSuffix = ".debug" }
     }
@@ -58,6 +59,7 @@ dependencies {
     implementation("io.github.webrtc-sdk:android:150.7871.10")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     testImplementation("junit:junit:4.13.2")

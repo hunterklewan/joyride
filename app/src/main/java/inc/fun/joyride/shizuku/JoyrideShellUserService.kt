@@ -79,17 +79,36 @@ class JoyrideShellUserService : IJoyrideShellService.Stub {
         )
     }
 
+    override fun injectMotionEvent(action: String?, x: Int, y: Int): Boolean {
+        val a = action?.uppercase() ?: return false
+        if (a !in setOf("DOWN", "MOVE", "UP")) return false
+        val sx = x.coerceIn(0, 10_000).toString()
+        val sy = y.coerceIn(0, 10_000).toString()
+        return execExitZero(arrayOf("input", "motionevent", a, sx, sy), 1800)
+    }
+
     override fun injectKeyEvent(keyCode: Int): Boolean {
         if (keyCode <= 0 || keyCode > 512) return false
         return execExitZero(arrayOf("input", "keyevent", keyCode.toString()), 1500)
     }
 
     override fun injectKeyCombination(metaKeyCode: Int, keyCode: Int): Boolean {
-        if (metaKeyCode <= 0 || metaKeyCode > 512 || keyCode <= 0 || keyCode > 512) return false
-        return execExitZero(
-            arrayOf("input", "keycombination", metaKeyCode.toString(), keyCode.toString()),
-            1500,
-        )
+        if (metaKeyCode <= 0 || metaKeyCode > 0x100000 || keyCode <= 0 || keyCode > 512) return false
+        val metas = buildList {
+            if (metaKeyCode and 4096 != 0) add("META_CTRL_ON")
+            if (metaKeyCode and 1 != 0) add("META_SHIFT_ON")
+            if (metaKeyCode and 2 != 0) add("META_ALT_ON")
+            if (metaKeyCode and 65536 != 0) add("META_META_ON")
+        }
+        if (metas.isEmpty()) return false
+        val keyName = "KEYCODE_" + android.view.KeyEvent.keyCodeToString(keyCode).removePrefix("KEYCODE_")
+        val args = buildList {
+            add("input")
+            add("keycombination")
+            add(metas.joinToString("+"))
+            add(keyName)
+        }.toTypedArray()
+        return execExitZero(args, 1800)
     }
 
     override fun injectAsciiText(text: String): Boolean {

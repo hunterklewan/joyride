@@ -1,0 +1,145 @@
+package inc.`fun`.joyride.skydive
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.os.SystemClock
+import inc.`fun`.joyride.shizuku.ShizukuBridge
+import org.webrtc.CapturerObserver
+import org.webrtc.JavaI420Buffer
+import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoCapturer
+import org.webrtc.VideoFrame
+
+/**
+ * WebRTC video source backed only by Shizuku `screencap -p`. Each PNG is converted to an
+ * I420 VideoFrame, so there is no MediaProjection consent or SurfaceTexture capture.
+ */
+internal class ShizukuVideoCapturer(
+    private val bridge: ShizukuBridge,
+    private val canSend: () -> Boolean,
+    private val onFailure: (String) -> Unit,
+) : VideoCapturer {
+    @Volatile private var observer: CapturerObserver? = null
+    @Volatile private var running = false
+    @Volatile private var width = 540
+    @Volatile private var height = 1170
+    @Volatile private var failures = 0
+    private var thread: Thread? = null
+
+    override fun initialize(
+        surfaceTextureHelper: SurfaceTextureHelper?,
+        applicationContext: Context?,
+        capturerObserver: CapturerObserver?,
+    ) {
+        observer = capturerObserver
+    }
+
+    override fun startCapture(width: Int, height: Int, framerate: Int) {
+        if (running) return
+        this.width = even(width)
+        this.height = even(height)
+        running = true
+        val obs = observer
+        obs?.onCapturerStarted(true)
+        thread = Thread({ loop(obs) }, "ShizukuScreenCapturer").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun loop(obs: CapturerObserver?) {
+        while (running) {
+            val started = SystemClock.elapsedRealtime()
+            val raw = runCatching {
+                kotlinx.coroutines.runBlocking { bridge.captureScreenBitmap() }
+            }.getOrNull()
+            if (!running) break
+            if (raw == null) {
+                failures++
+                if (failures >= 15) {
+                    running = false
+                    obs?.onCapturerStopped()
+                    onFailure("Screen capture failed")
+                    return
+                }
+                sleepQuietly(120)
+                continue
+            }
+            failures = 0
+            if (canSend()) {
+                val frame = runCatching { convert(raw) }.getOrNull()
+                if (frame != null) {
+                    runCatching { obs?.onFrameCaptured(frame) }
+                }
+                raw.recycle()
+            } else {
+                raw.recycle()
+            }
+            val spent = SystemClock.elapsedRealtime() - started
+            if (spent < 80) sleepQuietly(80 - spent)
+        }
+        obs?.onCapturerStopped()
+    }
+
+    private fun convert(raw: Bitmap): VideoFrame {
+        val w = even(width).coerceAtLeast(2)
+        val h = even(height).coerceAtLeast(2)
+        val scaled = if (raw.width == w && raw.height == h) raw else {
+            Bitmap.createScaledBitmap(raw, w, h, true)
+        }
+        val pixels = IntArray(w * h)
+        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+        if (scaled !== raw) scaled.recycle()
+        val buffer = JavaI420Buffer.allocate(w, h)
+        val yBuf = buffer.dataY
+        val uBuf = buffer.dataU
+        val vBuf = buffer.dataV
+        val strideY = buffer.strideY
+        val strideU = buffer.strideU
+        val strideV = buffer.strideV
+        for (row in 0 until h) {
+            for (col in 0 until w) {
+                val c = pixels[row * w + col]
+                val r = (c shr 16) and 0xff
+                val g = (c shr 8) and 0xff
+                val b = c and 0xff
+                val y = ((66 * r + 129 * g + 25 * b + 128) shr 8) + 16
+                yBuf.put(row * strideY + col, y.coerceIn(0, 255).toByte())
+                if ((row and 1) == 0 && (col and 1) == 0) {
+                    val u = ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
+                    val v = ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
+                    val ur = row / 2
+                    val uc = col / 2
+                    uBuf.put(ur * strideU + uc, u.coerceIn(0, 255).toByte())
+                    vBuf.put(ur * strideV + uc, v.coerceIn(0, 255).toByte())
+                }
+            }
+        }
+        return VideoFrame(buffer, 0, System.nanoTime())
+    }
+
+    override fun stopCapture() {
+        running = false
+        thread?.interrupt()
+        runCatching { thread?.join(600) }
+        thread = null
+    }
+
+    override fun changeCaptureFormat(width: Int, height: Int, framerate: Int) {
+        this.width = even(width)
+        this.height = even(height)
+    }
+
+    override fun dispose() {
+        stopCapture()
+        observer = null
+    }
+
+    override fun isScreencast(): Boolean = true
+
+    private fun even(v: Int) = if (v <= 1) 2 else if (v and 1 == 0) v else v - 1
+
+    private fun sleepQuietly(ms: Long) {
+        try { Thread.sleep(ms) } catch (_: InterruptedException) { }
+    }
+}

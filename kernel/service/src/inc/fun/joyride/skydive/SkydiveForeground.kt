@@ -1,102 +1,169 @@
 package inc.`fun`.joyride.skydive
 
-import android.accessibilityservice.AccessibilityService
-import android.app.*
-import android.content.*
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Rect
-import android.os.*
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
+import inc.`fun`.joyride.GeminiLiveVoice
+import inc.`fun`.joyride.GeminiSettings
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.R
 import inc.`fun`.joyride.StartWidget
+import inc.`fun`.joyride.shizuku.ShizukuBridge
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.Locale
 
-class SkydiveForeground : android.app.Service() {
+class SkydiveForeground : Service() {
     companion object {
         private val current = MutableStateFlow<SkydiveForeground?>(null)
         val session = current.asStateFlow()
         val active get() = current.value
     }
+
     private val main = Handler(Looper.getMainLooper())
-    private val timing by lazy { JSONObject(assets.open("skydive/timing.json").bufferedReader()
-        .use { it.readText() }) }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val timing by lazy {
+        JSONObject(assets.open("skydive/timing.json").bufferedReader().use { it.readText() })
+    }
     private val transport get() = timing.getJSONObject("transport")
     val handshake get() = transport.getInt("skydiveHandshakeMs")
     private val deadline = Runnable { end("Connection timed out") }
+    private val callTimeout = Runnable { end(getString(R.string.pill_timeout), timedOut = true) }
     private val start = SystemClock.elapsedRealtime()
-    private lateinit var ax: SkydiveWindows
+    private val bridge by lazy { ShizukuBridge.get(this) }
+    private val settings by lazy { GeminiSettings(this) }
     private lateinit var screen: Rect
-    private var controls: SkydiveOverlays? = null
-    private var gesture: SkydiveGesture? = null
     private var peer: SkydivePeer? = null
+    private var voice: GeminiLiveVoice? = null
     private var microphone: SessionMicrophone? = null
     internal val muted get() = microphone?.muted
-    private var target: SkydiveWindows.Target? = null
     private var serial = 0L
     private var w = 0
     private var h = 0
     private var count = 0
-    // Use the encoder clock. Main-thread delivery can batch several callbacks.
     private var secondStart = 0L
     private var inSecond = 0
     private var peak = 0
+    private var dragId = -1L
+    private var lastDragId = -1L
+    private var dragStartX = 0
+    private var dragStartY = 0
+    private var dragX = 0
+    private var dragY = 0
+    private var dragMoveFailed = false
+    private val dragWatchdog = Runnable { cancelDrag() }
     @Volatile var generation = -1L
         private set
+
     private val locked = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = end("Screen locked")
     }
+
     override fun onBind(intent: Intent?) = null
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "stop") { end(); stopSelf(); return START_NOT_STICKY }
+        if (intent?.action == "stop") {
+            end()
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (active != null) return START_NOT_STICKY
-        val projection = intent?.getParcelableExtra("projection", Intent::class.java)
-        val task = intent?.getStringExtra("task")
-        val access = SkydiveWindows.instance
-        if (access == null || task == null || projection == null) { stopSelf(); return START_NOT_STICKY }
-        ax = access
-        ax.dismissEndAlert()
-        val manager = getSystemService(NotificationManager::class.java)!!
-        manager.createNotificationChannel(NotificationChannel("session", getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW))
-        val stop = PendingIntent.getService(this, 0, Intent(this, javaClass).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
-        val note = Notification.Builder(this, "session").setSmallIcon(R.drawable.notification_cursor)
-            .setContentTitle(getString(R.string.session_active)).setContentText("Tap to stop sharing and control")
-            .setContentIntent(stop).setOngoing(true).build()
-        val audio = if (task.isEmpty()) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-        startForeground(1, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or audio)
-        microphone = if (task.isEmpty()) SessionMicrophone(
-            record = { enabled, applied -> peer?.setRecording(enabled, applied) },
-            status = { if (active === this) MainActivity.update(getString(it)) }
-        ) else null
-        current.value = this
-        registerReceiver(locked, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
+        val task = intent?.getStringExtra("task") ?: return START_NOT_STICKY
+        if (!settings.isConfigured) {
+            MainActivity.update(getString(R.string.joyride_key_required))
+            stopSelf()
+            return START_NOT_STICKY
+        }
         try {
-            screen = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
-            controls = SkydiveOverlays(ax, timing.getJSONObject("overlay").getLong("announcementMs"))
-            gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"))
+            val manager = getSystemService(NotificationManager::class.java)!!
+            manager.createNotificationChannel(NotificationChannel("session",
+                getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW))
+            val stop = PendingIntent.getService(this, 0, Intent(this, javaClass).setAction("stop"),
+                PendingIntent.FLAG_IMMUTABLE)
+            val note = Notification.Builder(this, "session")
+                .setSmallIcon(R.drawable.notification_cursor)
+                .setContentTitle(getString(R.string.session_active))
+                .setContentText("Tap to stop sharing and control")
+                .setContentIntent(stop).setOngoing(true).build()
+            if (task.isEmpty()) {
+                startForeground(1, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else {
+                startForeground(1, note)
+            }
+            microphone = if (task.isEmpty()) SessionMicrophone(
+                record = { enabled, applied -> peer?.setRecording(enabled, applied) },
+                status = { if (active === this) MainActivity.update(getString(it)) }
+            ) else null
+            current.value = this
+            registerReceiver(locked, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
+            screen = getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
             MainActivity.update(getString(R.string.connecting))
             StartWidget.refresh(this)
-            check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
-            peer = SkydivePeer(this, task, projection, captureSize()).also { it.start() }
-            main.postDelayed(deadline, handshake.toLong())
-            main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) },
-                transport.getLong("skydiveCallMs"))
-        } catch (_: Exception) { end("Could not start screen sharing. Check app control and try again.") }
+            voice = GeminiLiveVoice(this).also { it.start(settings.apiKey, settings.model) }
+            scope.launch {
+                if (!bridge.awaitReady(8000L)) {
+                    if (active === this) {
+                        val status = bridge.status.value
+                        val message = when (status) {
+                            ShizukuBridge.Status.PERMISSION_REQUIRED -> getString(R.string.shizuku_status_permission)
+                            ShizukuBridge.Status.NOT_INSTALLED, ShizukuBridge.Status.STOPPED ->
+                                getString(R.string.joyride_shizuku_required)
+                            else -> getString(R.string.joyride_shizuku_connect_failed)
+                        }
+                        end(message)
+                    }
+                    return@launch
+                }
+                if (!bridge.ensureOwnPermissions()) {
+                    if (active === this) end(getString(R.string.joyride_mic_permission))
+                    return@launch
+                }
+                if (active !== this) return@launch
+                generation = ++serial
+                try {
+                    bridge.keyEvent(KeyEvent.KEYCODE_HOME)
+                    peer = SkydivePeer(this@SkydiveForeground, task, captureSize()).also { it.start() }
+                    main.postDelayed(deadline, handshake.toLong())
+                    main.postDelayed(callTimeout, transport.getLong("skydiveCallMs"))
+                } catch (_: Exception) {
+                    end("Could not start screen sharing. Check Shizuku and try again.")
+                }
+            }
+        } catch (_: Exception) {
+            end("Could not start screen sharing. Check Shizuku and try again.")
+        }
         return START_NOT_STICKY
     }
 
     fun connected(voice: Boolean) {
         if (active !== this) return
         main.removeCallbacks(deadline)
-        controls?.connected(voice)
         if (voice) microphone?.connect() else MainActivity.update(getString(R.string.working))
         observe()
-        Log.i("Joyride", "Connected in ${SystemClock.elapsedRealtime()-start} ms")
+        Log.i("Joyride", "Connected in ${SystemClock.elapsedRealtime() - start} ms")
     }
 
     internal fun setMicrophoneMuted(value: Boolean) {
@@ -111,37 +178,29 @@ class SkydiveForeground : android.app.Service() {
     }
 
     fun observe() {
-        if (active !== this) return
-        val bounds = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
-        val resized = bounds != screen
-        val next = runCatching { ax.target() }.getOrNull()
-        if (!resized && target == next) return
-        if (resized) {
-            // The gesture mapper shares this Rect. Invalidate old coordinates even
-            // when the same app and focused view survive rotation.
-            screen.set(bounds)
-            w = 0
-            h = 0
-            peer?.resize(captureSize())
-        }
-        controls?.targetChanged(next != null)
-        target = next
+        if (active !== this || !::screen.isInitialized) return
+        val bounds = getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
+        if (bounds == screen) return
+        screen = Rect(bounds)
+        w = 0
+        h = 0
+        peer?.resize(captureSize())
         interruptInput()
     }
 
     fun interruptInput() {
-        generation = if (target == null) -1L else ++serial
-        gesture?.cancel()
+        if (active !== this) return
+        generation = ++serial
+        cancelDrag()
         peer?.interrupt()
     }
 
     fun frame(epoch: Long, stamp: Long, width: Int, height: Int): Boolean {
         if (active !== this || epoch != generation || epoch < 0) return false
-        // The encoder can still have a picture from the previous orientation queued.
-        if ((width > height) != (screen.width() > screen.height())) return false
+        if (::screen.isInitialized && (width > height) != (screen.width() > screen.height())) return false
         if (w != 0 && (w != width || h != height)) {
-            end("Video resolution changed")
-            return false
+            w = width
+            h = height
         }
         w = width
         h = height
@@ -150,77 +209,256 @@ class SkydiveForeground : android.app.Service() {
             inSecond = 0
         }
         peak = maxOf(peak, ++inSecond)
-        if (++count == 1) Log.i("Joyride", "First picture ${w}x$h in ${SystemClock.elapsedRealtime()-start} ms")
+        if (++count == 1) Log.i("Joyride", "First picture ${w}x$h in ${SystemClock.elapsedRealtime() - start} ms")
         return true
     }
 
     fun dispatch(method: String, p: JSONObject, done: (Boolean) -> Unit) {
         if (active !== this) return done(false)
-        if (method == "drag" && p.optString("phase") == "cancel") {
-            gesture?.cancel(p.optLong("gesture_id", -1))
+        if (method == "skydive_label") {
+            val text = p.optString("text").trim()
+            if (text.isEmpty()) return done(false)
+            voice?.speakLabel(text)
             return done(true)
         }
-        observe()
-        val window = target ?: return done(false)
-        if (p.optLong("input_window", -1) != generation || w == 0) return done(false)
-        // Shortcuts and typing can start an action without moving the pointer.
-        if (method == "press_key" || method == "type_text") controls?.dismissGreeting()
-        try {
-            when (method) {
-                "skydive_label" -> done(controls?.announce(p.getString("text")) == true)
-                "skydive_ink" -> done(controls?.draw(p, w, h) == true)
-                "type_text" -> done(SkydiveEditor.apply(ax, window, p, p.getString("text")))
-                "press_key" -> done(when (p.getString("key").lowercase()) {
-                    "back","esc","escape","browser_back","browserback","alt+left" ->
-                        ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-                    "spotlight" -> {
-                        val home = packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
-                        val pkg = home?.activityInfo?.packageName ?: return done(false)
-                        ax.startActivity(Intent(Intent.ACTION_ALL_APPS).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        true
-                    }
-                    else -> SkydiveEditor.apply(ax, window, p, null)
-                })
-                else -> gesture!!.apply(method, p, w, h, done)
+        main.post {
+            if (active !== this) return@post done(false)
+            if (method == "drag" && p.optString("phase") == "cancel") {
+                cancelDrag(p.optLong("gesture_id", -1))
+                return@post done(true)
             }
-        } catch (_: Exception) { done(false) }
+            observe()
+            if (p.has("input_window") && p.optLong("input_window", -1) != generation) {
+                return@post done(false)
+            }
+            if (w == 0 || h == 0) return@post done(false)
+            val sx = screen.width().toFloat() / w
+            val sy = screen.height().toFloat() / h
+            val x = coord(p, "x", "from_x") * sx
+            val y = coord(p, "y", "from_y") * sy
+            when (method) {
+                "skydive_cursor" -> done(true)
+                "skydive_ink" -> done(true)
+                "click" -> {
+                    val ix = x.toInt().coerceIn(0, screen.width() - 1)
+                    val iy = y.toInt().coerceIn(0, screen.height() - 1)
+                    val hold = p.optString("mouse_button") == "right"
+                    scope.launch {
+                        val ok = if (hold) bridge.swipe(ix, iy, ix, iy, 600)
+                        else bridge.tap(ix, iy)
+                        done(ok)
+                    }
+                }
+                "type_text" -> {
+                    val text = p.optString("text")
+                    scope.launch { done(text.isNotEmpty() && bridge.pasteText(text)) }
+                }
+                "press_key" -> {
+                    val key = p.optString("key")
+                    scope.launch { done(pressKey(key)) }
+                }
+                "drag" -> handleDrag(p, x, y, sx, sy, done)
+                else -> done(false)
+            }
+        }
+    }
+
+    private fun coord(p: JSONObject, key: String, alt: String): Float {
+        val value = when {
+            p.has(key) && !p.isNull(key) -> p.optDouble(key, Double.NaN)
+            p.has(alt) && !p.isNull(alt) -> p.optDouble(alt, Double.NaN)
+            else -> Double.NaN
+        }
+        return if (value.isNaN()) -1f else value.toFloat()
+    }
+
+    private fun handleDrag(p: JSONObject, x: Float, y: Float, sx: Float, sy: Float, done: (Boolean) -> Unit) {
+        val ix = x.toInt().coerceIn(0, screen.width() - 1)
+        val iy = y.toInt().coerceIn(0, screen.height() - 1)
+        val phase = p.optString("phase")
+        val id = p.optLong("gesture_id", -1)
+        if (phase == "down") {
+            if (id <= 0 || id <= lastDragId || dragId >= 0) return done(false)
+            lastDragId = id
+            dragId = id
+            dragStartX = ix
+            dragStartY = iy
+            dragX = ix
+            dragY = iy
+            dragMoveFailed = false
+            main.removeCallbacks(dragWatchdog)
+            main.postDelayed(dragWatchdog, timing.getJSONObject("input").getLong("skydiveHoldMs"))
+            scope.launch {
+                val ok = bridge.injectMotionEvent("DOWN", ix, iy)
+                if (!ok) {
+                    dragId = -1
+                    main.removeCallbacks(dragWatchdog)
+                }
+                done(ok)
+            }
+            return
+        }
+        if (phase == "move") {
+            if (dragId < 0 || dragId != id) return done(false)
+            dragX = ix
+            dragY = iy
+            main.removeCallbacks(dragWatchdog)
+            main.postDelayed(dragWatchdog, timing.getJSONObject("input").getLong("skydiveHoldMs"))
+            scope.launch {
+                val ok = bridge.injectMotionEvent("MOVE", ix, iy)
+                if (!ok) dragMoveFailed = true
+                done(ok)
+            }
+            return
+        }
+        if (phase == "up") {
+            if (dragId < 0 || dragId != id) return done(false)
+            val fallback = dragMoveFailed
+            val startX = dragStartX
+            val startY = dragStartY
+            dragId = -1
+            main.removeCallbacks(dragWatchdog)
+            scope.launch {
+                val ok = if (fallback) {
+                    bridge.injectMotionEvent("UP", dragX, dragY)
+                    bridge.swipe(startX, startY, ix, iy, 320)
+                } else {
+                    bridge.injectMotionEvent("UP", ix, iy)
+                }
+                done(ok)
+            }
+            return
+        }
+        if (phase.isEmpty()) {
+            val endX = coord(p, "to_x", "toX") * sx
+            val endY = coord(p, "to_y", "toY") * sy
+            val ex = endX.toInt().coerceIn(0, screen.width() - 1)
+            val ey = endY.toInt().coerceIn(0, screen.height() - 1)
+            if (endX < 0 || endY < 0) return done(false)
+            scope.launch { done(bridge.swipe(ix, iy, ex, ey, 200)) }
+            return
+        }
+        done(false)
+    }
+
+    private fun cancelDrag(id: Long? = null) {
+        if (id != null && id >= 0 && lastDragId >= 0 && id < lastDragId) return
+        main.removeCallbacks(dragWatchdog)
+        if (dragId < 0) return
+        val x = dragX
+        val y = dragY
+        dragId = -1
+        scope.launch { bridge.injectMotionEvent("UP", x, y) }
+    }
+
+    private suspend fun pressKey(raw: String): Boolean {
+        val key = raw.trim()
+        if (key.isEmpty()) return false
+        val tokens = key.split("+").map { it.trim() }.filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return false
+        val mainKey = tokens.last().lowercase(Locale.ROOT)
+        val mods = tokens.dropLast(1).map { it.lowercase(Locale.ROOT) }
+        if (mainKey in setOf("back", "esc", "escape", "browser_back", "browserback") && mods.isEmpty()) {
+            return bridge.keyEvent(KeyEvent.KEYCODE_BACK)
+        }
+        if (mainKey == "spotlight" || (mods == listOf("ctrl") && mainKey == " ")) {
+            val home = packageManager.resolveActivity(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
+            val pkg = home?.activityInfo?.packageName ?: return false
+            return bridge.launchAllApps(pkg)
+        }
+        if (mainKey == "left" && mods.any { it == "alt" || it == "option" }) {
+            return bridge.keyEvent(KeyEvent.KEYCODE_BACK)
+        }
+        val keyCode = keyCodeFor(mainKey)
+        if (keyCode <= 0) return false
+        var meta = 0
+        for (mod in mods) {
+            meta = meta or when (mod) {
+                "ctrl", "control" -> KeyEvent.META_CTRL_ON
+                "shift" -> KeyEvent.META_SHIFT_ON
+                "alt", "option" -> KeyEvent.META_ALT_ON
+                "meta", "cmd", "command", "super" -> KeyEvent.META_META_ON
+                else -> 0
+            }
+        }
+        return if (meta != 0) bridge.keyCombination(meta, keyCode) else bridge.keyEvent(keyCode)
+    }
+
+    private fun keyCodeFor(name: String): Int {
+        if (name.length == 1) {
+            val ch = name[0]
+            if (ch.isLetter()) return KeyEvent.keyCodeFromString("KEYCODE_${ch.uppercaseChar()}")
+            if (ch.isDigit()) return KeyEvent.keyCodeFromString("KEYCODE_$ch")
+        }
+        val named = when (name) {
+            "backspace", "back_space" -> KeyEvent.KEYCODE_DEL
+            "delete", "forwarddelete", "forward_delete" -> KeyEvent.KEYCODE_FORWARD_DEL
+            "enter", "return" -> KeyEvent.KEYCODE_ENTER
+            "tab" -> KeyEvent.KEYCODE_TAB
+            "space", "spacebar", " " -> KeyEvent.KEYCODE_SPACE
+            "home", "move_home", "movehome" -> KeyEvent.KEYCODE_MOVE_HOME
+            "end", "move_end", "moveend" -> KeyEvent.KEYCODE_MOVE_END
+            "left", "arrowleft", "arrow_left", "dpad_left" -> KeyEvent.KEYCODE_DPAD_LEFT
+            "right", "arrowright", "arrow_right", "dpad_right" -> KeyEvent.KEYCODE_DPAD_RIGHT
+            "up", "arrowup", "arrow_up", "dpad_up" -> KeyEvent.KEYCODE_DPAD_UP
+            "down", "arrowdown", "arrow_down", "dpad_down" -> KeyEvent.KEYCODE_DPAD_DOWN
+            "pageup", "page_up", "prior" -> KeyEvent.KEYCODE_PAGE_UP
+            "pagedown", "page_down", "next" -> KeyEvent.KEYCODE_PAGE_DOWN
+            "insert" -> KeyEvent.KEYCODE_INSERT
+            "minus", "hyphen", "-" -> KeyEvent.KEYCODE_MINUS
+            "equals", "equal", "=" -> KeyEvent.KEYCODE_EQUALS
+            "comma", "," -> KeyEvent.KEYCODE_COMMA
+            "period", "dot", "." -> KeyEvent.KEYCODE_PERIOD
+            "slash", "/" -> KeyEvent.KEYCODE_SLASH
+            "backslash", "\\" -> KeyEvent.KEYCODE_BACKSLASH
+            "semicolon", ";" -> KeyEvent.KEYCODE_SEMICOLON
+            "apostrophe", "quote", "'" -> KeyEvent.KEYCODE_APOSTROPHE
+            "grave", "backtick", "`" -> KeyEvent.KEYCODE_GRAVE
+            "leftbracket", "left_bracket", "[" -> KeyEvent.KEYCODE_LEFT_BRACKET
+            "rightbracket", "right_bracket", "]" -> KeyEvent.KEYCODE_RIGHT_BRACKET
+            "escape", "esc" -> KeyEvent.KEYCODE_ESCAPE
+            else -> {
+                if (name.matches(Regex("f([1-9]|1[0-2])"))) {
+                    return KeyEvent.keyCodeFromString("KEYCODE_${name.uppercase(Locale.ROOT)}")
+                }
+                return 0
+            }
+        }
+        return named
     }
 
     fun end(reason: String? = null, timedOut: Boolean = false, accessDenied: Boolean = false) {
         if (active !== this) return
         current.value = null
-        ax.clearBinding()
-        generation = -1
+        generation = -1L
         main.removeCallbacksAndMessages(null)
-        gesture?.cancel()
-        unregisterReceiver(locked)
+        cancelDrag()
+        runCatching { unregisterReceiver(locked) }
         peer?.close()
-        val pillShown = try {
-            timedOut && reason != null && controls?.showEndPill(reason) == true
-        } catch (e: RuntimeException) {
-            Log.w("Joyride", "Could not show timeout message", e)
-            false
-        }
-        if (!pillShown) controls?.close()
+        peer = null
+        runCatching { voice?.shutdown() }
+        voice = null
+        microphone = null
         StartWidget.refresh(this)
         if (reason == null && count > 0) StartWidget.sessionCompleted(this)
         if (accessDenied) {
             MainActivity.skydiveDenied()
-            // We sent the user home for startup. Don't interrupt another app
-            // if they moved on while waiting for the server.
-            runCatching {
-                val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-                val launcher = packageManager.resolveActivity(home, 0)?.activityInfo?.packageName
-                if (launcher != null && ax.target()?.app == launcher) {
-                    ax.startActivity(Intent(ax, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }
-            }.onFailure { Log.w("Joyride", "Could not return to Joyride") }
-        } else MainActivity.update(reason.orEmpty())
-        val message = reason ?: "Session ended"
-        if (reason != null && !pillShown && !accessDenied) Toast.makeText(this, reason, Toast.LENGTH_SHORT).show()
-        Log.i("Joyride", "$message · $count usable frames · peak $peak in one second")
+        } else {
+            MainActivity.update(reason.orEmpty())
+        }
+        if (reason != null && !accessDenied) {
+            runCatching { Toast.makeText(this, reason, Toast.LENGTH_SHORT).show() }
+        }
+        Log.i("Joyride", "${reason ?: "Session ended"} · $count usable frames · peak $peak in one second")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
-    override fun onDestroy() { end(); super.onDestroy() }
+
+    override fun onDestroy() {
+        end()
+        runCatching { voice?.shutdown() }
+        scope.cancel()
+        super.onDestroy()
+    }
 }
