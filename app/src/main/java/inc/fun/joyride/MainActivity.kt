@@ -32,6 +32,7 @@ import inc.`fun`.joyride.art.HomeView
 import inc.`fun`.joyride.art.SetupView
 import inc.`fun`.joyride.art.WelcomeView
 import inc.`fun`.joyride.shizuku.ShizukuBridge
+import inc.`fun`.joyride.skydive.JoyWakeService
 import inc.`fun`.joyride.skydive.SkydiveForeground
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
@@ -57,7 +58,7 @@ class MainActivity : ComponentActivity() {
     private val gemini by lazy { GeminiSettings(applicationContext) }
     private val bridge by lazy { ShizukuBridge.get(applicationContext) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val live get() = SkydiveForeground.active != null
+    private val live get() = SkydiveForeground.active != null || JoyWakeService.active != null
     private val main = Handler(Looper.getMainLooper())
     private val back = OnBackInvokedCallback { goBack() }
     private lateinit var container: ScrollView
@@ -112,6 +113,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         scope.launch { SkydiveForeground.session.collect { refresh() } }
+        scope.launch { JoyWakeService.armedFlow.collect { refresh() } }
     }
 
     override fun onSaveInstanceState(out: Bundle) {
@@ -151,7 +153,10 @@ class MainActivity : ComponentActivity() {
                 it.render(gemini.apiKey, gemini.model, bridge.status.value, false, setupMessage)
             }
             Page.HOME -> HomeView(this, {
-                if (live) SkydiveForeground.active?.end() else startVoice()
+                if (live) {
+                    SkydiveForeground.active?.end()
+                    if (JoyWakeService.active != null) JoyWakeService.stop(this)
+                } else startVoice()
             }, ::options) { browse(Uri.parse("https://discord.gg/qYBbGmwBhr")) }
         }
         pages.addView(screen, MATCH_PARENT, MATCH_PARENT)
@@ -217,6 +222,9 @@ class MainActivity : ComponentActivity() {
                     }
                     view.show(false, true, status)
                     return
+                }
+                if (live && SkydiveForeground.active == null && message.isEmpty()) {
+                    message = getString(R.string.joyride_standby)
                 }
                 if (!widgetStart && !live && !pendingStart && message.isEmpty() && visible.value === this) {
                     offerWidget = offerWidget || StartWidget.takeOffer(this, setup)
@@ -484,10 +492,10 @@ class MainActivity : ComponentActivity() {
             pendingStart = false
             message = ""
             try {
-                startForegroundService(Intent(this@MainActivity, SkydiveForeground::class.java)
-                    .putExtra("task", ""))
+                JoyWakeService.start(this@MainActivity)
+                message = getString(R.string.joyride_standby)
             } catch (e: Exception) {
-                message = e.message ?: "Could not start session"
+                message = e.message ?: "Could not start wake service"
             }
             refresh()
         }

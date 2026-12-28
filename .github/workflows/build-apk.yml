@@ -60,9 +60,9 @@ jobs:
       - name: Package APK and checksum
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/Joyride-Gemini-0.3.1-live-arm64.apk
-          (cd dist && sha256sum Joyride-Gemini-0.3.1-live-arm64.apk > Joyride-Gemini-0.3.1-live-arm64.apk.sha256)
-          (cd dist && sha256sum -c Joyride-Gemini-0.3.1-live-arm64.apk.sha256)
+          cp app/build/outputs/apk/release/app-release.apk dist/Joyride-Gemini-0.3.2-live-arm64.apk
+          (cd dist && sha256sum Joyride-Gemini-0.3.2-live-arm64.apk > Joyride-Gemini-0.3.2-live-arm64.apk.sha256)
+          (cd dist && sha256sum -c Joyride-Gemini-0.3.2-live-arm64.apk.sha256)
           ls -lh dist
 
       - name: Upload APK artifact
@@ -79,29 +79,31 @@ jobs:
           set -euo pipefail
           notes="$RUNNER_TEMP/notes.md"
           cat > "$notes" <<'EOF'
-          ## Joyride Gemini 0.3.1 Live
+          ## Joyride Gemini 0.3.2 Live
 
-          แก้บั๊กจาก 0.3.0:
-          - **คืนลูกศร/เคอร์เซอร์และข้อความ label ให้แสดงบนจอครบเหมือน Joyride เดิม** โดยใช้ overlay window (`TYPE_APPLICATION_OVERLAY`) ผ่านสิทธิ์ SYSTEM_ALERT_WINDOW ที่ Shizuku อนุญาตให้อัตโนมัติ — ไม่ต้องใช้ Accessibility หรือ MediaProjection ยังเหมือนเดิม
-          - **เสียง Gemini 4 Live แข็งแรงขึ้น**: เล่น PCM 24kHz ผ่าน AudioTrack แบบ prebuffer + คิวเสียง, เพิ่มเสียงทักทายเมื่อเชื่อมต่อ, เล่นต่อเนื่องไม่ตัดขาด, และแสดงสถานะ/ข้อความ error ของ Gemini บนแถบข้อความ (เช่น key ผิด/โควต้าหมด/ไม่ receives เสียง) เพื่อดูสาเหตุได้ทันที
-          - ข้อความ `skydive_label` จาก OpenAI Skydive แสดงบนแถบข้อความและส่งให้ Gemini 4 Live พูดเป็นภาษาไทย; ข้อความ error จะขึ้นบนจอด้วย
-          - OpenAI Skydive ยังเป็นสมองเลือกตำแหน่งแตะจากภาพหน้าจอ และใช้ Shizuku `screencap -p` + `input` ทั้งหมด (ไม่ต้องอนุญาตแคปจอ/Accessibility)
-          - แก้ไขพิกัดเคอร์เซอร์/แตะ: ใช้พิกัดภาพเต็มหน้าจอสเกลเป็นพิกัดจริง และแตะ/ปัด/พิมพ์ผ่าน Shizuku
+          เพิ่มโหมดปลุก/พักด้วยเสียงแบบไม่กินโควตา OpenAI Skydive:
+          - กด **Start** เพื่อเข้าโหมดพัก (standby) — จะฟังเฉพาะเสียงในเครื่อง (`SpeechRecognizer`) ไม่เชื่อม OpenAI หรือ Gemini จึงไม่กินโควตาทั้งคู่
+          - พูด **"open joy" / "เปิดจอย"** เพื่อปลุกและเริ่มเซสชัน OpenAI Skydive เดิมทันที (畫面/แตะผ่าน Shizuku, เสียงพูด Gemini 4 Live)
+          - ระหว่างใช้งาน พูด **"close joy" / "ปิดจอย"** แล้วระบบจะจบเซสชัน OpenAI Skydive ทันทีและกลับไปพักรอคำปลุก; ไม่เปลืองโควตา Skydive
+          - ระหว่างใช้งานจะดักเสียงไมโครโฟนจาก WebRTC ไปตรวจคำสั่งปิดในเครื่องผ่าน pipe (`EXTRA_AUDIO_SOURCE`) โดยไม่เปิดไมค์ซ้อนและไม่เรียกคลาวด์
+          - ปุ่ม Stop / ไทล์ Quick Settings / ปุ่มใน notification จะหยุดทั้งโหมดพักและเซสชันที่กำลังทำงาน
+
+          การทำงานหลักยังเหมือน 0.3.1:
+          - OpenAI Skydive (ChatGPT login + WebRTC) เป็นสมองและเลือกจุดแตะจากภาพหน้าจอ
+          - Shizuku เป็นตา/มือ (`screencap -p`, `input tap/swipe/keyevent/text`) ไม่มี MediaProjection consent และไม่มี Accessibility
+          - Gemini 4 Live (`gemini-4-live`) พูดบรรยาย label/สถานะจาก Skydive ด้วย Gemini API key ของผู้ใช้เท่านั้น
+          - มีลูกศรชี้ตำแหน่งกดและแบนเนอร์ข้อความบนหน้าจอ (TYPE_APPLICATION_OVERLAY ผ่านสิทธิ์ Shizuku)
 
           ### ติดตั้ง
-          - ไฟล์ `Joyride-Gemini-0.3.1-live-arm64.apk` เซ็นด้วยคีย์ถาวรของโปรเจกต์ (ติดตั้งทับ 0.2.2/0.2.3/0.3.0 ได้ ข้อมูลและสิทธิ์ Shizuku เดิมยังอยู่)
+          - ไฟล์ `Joyride-Gemini-0.3.2-live-arm64.apk` เซ็นด้วยคีย์ถาวรของโปรเจกต์ (ติดตั้งทับ 0.3.1/0.3.0/0.2.x ได้)
           - package id `inc.fun.joyride.gemini`
-          - ต้องมีแอป Shizuku เปิดทำงานและอนุญาต Joyride, ChatGPT Pro ที่ใช้ Skydive ได้, และ Gemini API key (`gemini-4-live`)
-          - หลังติดตั้ง หากยังไม่มีเสียง ให้ดูข้อความ error สีขาวบนแถบด้านบนหน้าจอเพื่อเช็กสาเหตุ (API key/โควตา/เน็ต/โมเดล)
-
-          ### หมายเหตุ
-          - ตรวจสอบ `sha256sum -c Joyride-Gemini-0.3.1-live-arm64.apk.sha256` ก่อนติดตั้ง
-          - รอบนี้ยังไม่ได้ทดสอบรันบนอุปกรณ์จริง; โปรดส่งข้อความ error บนหน้าจอ/พฤติกรรมมาให้ถ้ายังมีปัญหา
+          - ต้องมี Shizuku ทำงานและอนุญาต Joyride, ChatGPT ที่ใช้ Skydive ได้, และ Gemini API key
+          - ยังไม่ได้ทดสอบบนอุปกรณ์จริง; หากปลุกไม่ทำงานให้ตรวจสิทธิ์ไมโครโฟน/Shizuku และข้อความแจ้งเตือน
           EOF
-          tag="joyride-gemini-v0.3.1-live-$GITHUB_RUN_NUMBER"
+          tag="joyride-gemini-v0.3.2-live-$GITHUB_RUN_NUMBER"
           gh release create "$tag" \
-            dist/Joyride-Gemini-0.3.1-live-arm64.apk \
-            dist/Joyride-Gemini-0.3.1-live-arm64.apk.sha256 \
+            dist/Joyride-Gemini-0.3.2-live-arm64.apk \
+            dist/Joyride-Gemini-0.3.2-live-arm64.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --latest \

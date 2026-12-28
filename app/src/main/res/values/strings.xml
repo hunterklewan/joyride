@@ -68,9 +68,10 @@
     <string name="shizuku_continue">บันทึกและไปต่อ</string>
     <string name="shizuku_skip">ไว้ก่อน</string>
     <string name="joyride_listening">กำลังฟังคำสั่ง…</string>
-    <string name="joyride_standby">พักอยู่ — พูด "open joy" เพื่อปลุก</string>
-    <string name="joyride_wake_ack">จอยพร้อมค่ะ</string>
-    <string name="joyride_sleep_ack">จอยหลับแล้วค่ะ เรียก open joy ได้เลย</string>
+    <string name="joyride_standby">พักอยู่ — พูด "open joy" หรือ "เปิดจอย" เพื่อปลุก</string>
+    <string name="joyride_wake_ack">ตื่นจอยแล้วค่ะ</string>
+    <string name="joyride_login_required">ต้องลงชื่อ ChatGPT ก่อนปลุกจอย</string>
+    <string name="joyride_sleep_ack">ปิดจอยแล้วค่ะ พูด open joy หรือ เปิดจอย ได้เลย</string>
     <string name="joyride_thinking">กำลังดูหน้าจอและคิด…</string>
     <string name="joyride_speaking">กำลังตอบ…</string>
     <string name="joyride_stopping">หยุดแล้ว</string>

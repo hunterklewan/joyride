@@ -41,6 +41,8 @@
             android:foregroundServiceType="shortService"/>
         <service android:name=".skydive.SkydiveForeground" android:exported="false"
             android:foregroundServiceType="microphone"/>
+        <service android:name=".skydive.JoyWakeService" android:exported="false"
+            android:foregroundServiceType="microphone"/>
         <provider android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"
             android:enabled="true" android:exported="true"

@@ -20,6 +20,7 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
+import org.webrtc.audio.JavaAudioDeviceModule
 import inc.`fun`.joyride.GeminiLiveVoice
 import inc.`fun`.joyride.GeminiSettings
 import inc.`fun`.joyride.MainActivity
@@ -59,6 +60,7 @@ class SkydiveForeground : Service() {
     private var peer: SkydivePeer? = null
     private var controls: ScreenOverlay? = null
     private var narrator: GeminiLiveVoice? = null
+    private var closeDetector: VoiceCloseDetector? = null
     private var microphone: SessionMicrophone? = null
     internal val muted get() = microphone?.muted
     private var serial = 0L
@@ -156,6 +158,18 @@ class SkydiveForeground : Service() {
                 }
                 narrator = voiceClient
                 voiceClient.start(settings.apiKey, settings.model)
+                if (task.isEmpty()) {
+                    closeDetector = VoiceCloseDetector(this@SkydiveForeground) { phrase ->
+                        if (active === this@SkydiveForeground) {
+                            main.post {
+                                if (active === this@SkydiveForeground) {
+                                    Log.i("Joyride", "Closed by voice: ${phrase.take(40)}")
+                                    end(getString(R.string.joyride_sleep_ack))
+                                }
+                            }
+                        }
+                    }.also { it.start() }
+                }
                 generation = ++serial
                 try {
                     bridge.keyEvent(KeyEvent.KEYCODE_HOME)
@@ -189,6 +203,12 @@ class SkydiveForeground : Service() {
 
     internal fun setMicrophoneMuted(value: Boolean) {
         if (active === this) microphone?.mute(value)
+    }
+
+    /** Raw PCM tap from WebRTC's microphone callback; used only for local close-phrase detection. */
+    internal fun onMicSamples(samples: JavaAudioDeviceModule.AudioSamples) {
+        if (active !== this) return
+        closeDetector?.feed(samples.data, samples.sampleRate, samples.channelCount)
     }
 
     private fun captureSize() = SkydiveVideo.captureSize(screen.width(), screen.height())
@@ -478,6 +498,8 @@ class SkydiveForeground : Service() {
         main.removeCallbacksAndMessages(null)
         cancelDrag()
         runCatching { unregisterReceiver(locked) }
+        runCatching { closeDetector?.stop() }
+        closeDetector = null
         peer?.close()
         peer = null
         runCatching { controls?.close() }
@@ -502,6 +524,8 @@ class SkydiveForeground : Service() {
 
     override fun onDestroy() {
         end()
+        runCatching { closeDetector?.stop() }
+        closeDetector = null
         runCatching { narrator?.shutdown() }
         runCatching { controls?.close() }
         scope.cancel()

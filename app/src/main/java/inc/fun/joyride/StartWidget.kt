@@ -11,6 +11,7 @@ import android.util.Log
 import android.view.View
 import android.widget.RemoteViews
 import androidx.core.service.quicksettings.PendingIntentActivityWrapper
+import inc.`fun`.joyride.skydive.JoyWakeService
 import inc.`fun`.joyride.skydive.SkydiveForeground
 
 class StartWidget : AppWidgetProvider() {
@@ -56,7 +57,7 @@ class StartWidget : AppWidgetProvider() {
             return PendingIntentActivityWrapper(context, 0, start, 0, /* isMutable = */ false)
         }
 
-        internal fun views(context: Context, live: Boolean = SkydiveForeground.active != null): RemoteViews {
+        internal fun views(context: Context, live: Boolean = SkydiveForeground.active != null || JoyWakeService.active != null): RemoteViews {
             val tap = if (live) null else startIntent(context)
             return RemoteViews(context.packageName, R.layout.start_widget).apply {
                 // The launcher can reuse the same view. Hide the whole button and clear its action.
