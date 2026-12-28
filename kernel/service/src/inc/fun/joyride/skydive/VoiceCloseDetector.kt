@@ -7,19 +7,20 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
-import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
-import java.util.Locale
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 /**
- * Listens for "pause joy"/"พักจอย" and "close joy"/"ปิดจอย" on PCM captured by WebRTC by feeding a local
- * SpeechRecognizer through a ParcelFileDescriptor pipe. No microphone is opened by
- * the recognizer and no network/API quota is used while listening.
+ * Listens for "pause joy"/"พักจอย" and "close joy"/"ปิดจอย" on the PCM already captured
+ * by WebRTC by feeding the local on-device SpeechRecognizer through a pipe. No
+ * microphone is opened by the recognizer and no network/API quota is used.
+ *
+ * If Thai on-device recognition is not installed it falls back to the English model
+ * and relies on the phonetic aliases in WakePhrases ("park joy", "puck joy", ...).
  */
 internal class VoiceCloseDetector(
     private val context: Context,
@@ -35,7 +36,8 @@ internal class VoiceCloseDetector(
     @Volatile private var output: ParcelFileDescriptor.AutoCloseOutputStream? = null
     private var writer: Thread? = null
     private var restart: Runnable? = null
-    private var languageToggle = false
+    private var thaiUnavailable = false
+    private var englishUnavailable = false
 
     fun start() {
         main.post {
@@ -45,6 +47,9 @@ internal class VoiceCloseDetector(
             writer = Thread({ writeLoop() }, "JoyCloseAudioPipe").apply {
                 isDaemon = true
                 start()
+            }
+            if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                Log.w(TAG, "On-device speech recognition unavailable; active voice pause disabled")
             }
             startRecognizer()
         }
@@ -104,14 +109,26 @@ internal class VoiceCloseDetector(
         }
     }
 
+    private fun currentLanguage(): String? {
+        if (!thaiUnavailable) return "th-TH"
+        if (!englishUnavailable) return "en-US"
+        return null
+    }
+
     private fun startRecognizer() {
         if (!running || triggered) return
         teardownRecognizer()
         queue.clear()
+        val language = currentLanguage()
+        if (language == null) {
+            Log.w(TAG, "No supported on-device recognition language")
+            scheduleRestart(3000)
+            return
+        }
         val engine = createRecognizer()
         if (engine == null) {
-            Log.w(TAG, "Speech recognizer unavailable")
-            scheduleRestart(1200)
+            Log.w(TAG, "On-device speech recognizer unavailable")
+            scheduleRestart(1500)
             return
         }
         recognizer = engine
@@ -123,16 +140,18 @@ internal class VoiceCloseDetector(
             output = stream
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (languageToggle) "en-US" else "th-TH")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language)
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readFd)
                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16000)
                 putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE)
             }
+            Log.d(TAG, "Start pipe recognizer lang=$language")
             engine.startListening(intent)
         } catch (e: Exception) {
             Log.w(TAG, "Could not start pipe recognizer", e)
@@ -145,8 +164,6 @@ internal class VoiceCloseDetector(
         return try {
             if (SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-            } else if (SpeechRecognizer.isRecognitionAvailable(context)) {
-                SpeechRecognizer.createSpeechRecognizer(context)
             } else null
         } catch (_: Exception) { null }
     }
@@ -174,54 +191,75 @@ internal class VoiceCloseDetector(
         main.postDelayed(task, delayMs)
     }
 
-    private lateinit var listener: RecognitionListener
-    init {
-        listener = object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-            override fun onPartialResults(partialResults: Bundle?) {}
+    private fun handleTexts(texts: List<String>): Boolean {
+        val pause = texts.firstOrNull { WakePhrases.isPause(it) }
+        if (pause != null) {
+            triggered = true
+            running = false
+            Log.i(TAG, "Pause phrase detected: ${pause.take(60)}")
+            teardownRecognizer()
+            queue.clear()
+            onPause(pause)
+            return true
+        }
+        val match = texts.firstOrNull { WakePhrases.isClose(it) }
+        if (match != null) {
+            triggered = true
+            running = false
+            Log.i(TAG, "Close phrase detected: ${match.take(60)}")
+            teardownRecognizer()
+            queue.clear()
+            onClose(match)
+            return true
+        }
+        return false
+    }
 
-            override fun onResults(results: Bundle?) {
-                if (!running || triggered) return
-                val texts = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-                val pause = texts.firstOrNull { WakePhrases.isPause(it) }
-                if (pause != null) {
-                    triggered = true
-                    Log.i(TAG, "Pause phrase detected: ${pause.take(60)}")
-                    teardownRecognizer()
-                    running = false
-                    onPause(pause)
-                    return
-                }
-                val match = texts.firstOrNull { WakePhrases.isClose(it) }
-                if (match != null) {
-                    triggered = true
-                    Log.i(TAG, "Close phrase detected: ${match.take(60)}")
-                    teardownRecognizer()
-                    running = false
-                    onClose(match)
-                    return
-                }
-                languageToggle = !languageToggle
-                scheduleRestart(120)
-            }
+    private fun textsOf(bundle: Bundle?): List<String> =
+        bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
 
-            override fun onError(error: Int) {
-                if (!running || triggered) return
-                when (error) {
-                    SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
-                    SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
-                        languageToggle = !languageToggle
-                        scheduleRestart(150)
+    private val listener = object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+
+        override fun onPartialResults(partialResults: Bundle?) {
+            if (!running || triggered) return
+            if (handleTexts(textsOf(partialResults))) return
+        }
+
+        override fun onResults(results: Bundle?) {
+            if (!running || triggered) return
+            val texts = textsOf(results)
+            if (handleTexts(texts)) return
+            if (texts.isNotEmpty()) Log.d(TAG, "Heard (pipe): ${texts.first().take(80)}")
+            scheduleRestart(60)
+        }
+
+        override fun onError(error: Int) {
+            if (!running || triggered) return
+            when (error) {
+                SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+                SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
+                    if (!thaiUnavailable) {
+                        thaiUnavailable = true
+                        Log.w(TAG, "Thai on-device language unavailable; trying English")
+                    } else if (!englishUnavailable) {
+                        englishUnavailable = true
+                        Log.w(TAG, "English on-device language unavailable too")
                     }
-                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> scheduleRestart(80)
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> scheduleRestart(350)
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> scheduleRestart(1500)
-                    else -> scheduleRestart(250)
+                    scheduleRestart(120)
+                }
+                SpeechRecognizer.ERROR_NO_MATCH,
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> scheduleRestart(50)
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> scheduleRestart(350)
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> scheduleRestart(1500)
+                else -> {
+                    Log.d(TAG, "Pipe recognizer error=$error")
+                    scheduleRestart(250)
                 }
             }
         }

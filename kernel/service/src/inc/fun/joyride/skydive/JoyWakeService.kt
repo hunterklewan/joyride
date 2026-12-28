@@ -336,6 +336,8 @@ class JoyWakeService : Service() {
         private var running = false
         private var restart: Runnable? = null
         private var useEnglish = false
+        private var thaiFailed = false
+        private var englishFailed = false
         private var lastStart = 0L
 
         val isRunning get() = running
@@ -355,17 +357,32 @@ class JoyWakeService : Service() {
             }
         }
 
+        private fun currentLanguage(): String? {
+            if (!useEnglish && !thaiFailed) return "th-TH"
+            if (!englishFailed) return "en-US"
+            if (!thaiFailed) return "th-TH"
+            return null
+        }
+
         private fun startRecognizer() {
             if (!running) return
             teardown()
+            val language = currentLanguage()
+            if (language == null) {
+                schedule(2500)
+                return
+            }
             val engine = try {
-                if (SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
-                    SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-                } else if (SpeechRecognizer.isRecognitionAvailable(context)) {
+                // Use the system recognizer (the same approach as the original wake mode).
+                // It has much broader Thai language support than forcing the offline/on-device model.
+                if (SpeechRecognizer.isRecognitionAvailable(context)) {
                     SpeechRecognizer.createSpeechRecognizer(context)
+                } else if (SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                    SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
                 } else null
             } catch (_: Exception) { null }
             if (engine == null) {
+                Log.w(TAG, "No speech recognizer available")
                 schedule(1500)
                 return
             }
@@ -373,17 +390,18 @@ class JoyWakeService : Service() {
             engine.setRecognitionListener(listener)
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (useEnglish) "en-US" else "th-TH")
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             }
             try {
                 lastStart = System.currentTimeMillis()
+                Log.d(TAG, "Standby listen lang=$language")
                 engine.startListening(intent)
             } catch (e: Exception) {
                 Log.w(TAG, "Wake recognizer start failed", e)
-                schedule(600)
+                schedule(500)
             }
         }
 
@@ -406,6 +424,34 @@ class JoyWakeService : Service() {
             main.postDelayed(task, delayMs)
         }
 
+        private fun textsOf(bundle: Bundle?): List<String> =
+            bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+
+        private fun handleTexts(texts: List<String>): Boolean {
+            val pause = texts.firstOrNull { WakePhrases.isPause(it) }
+            if (pause != null) {
+                running = false
+                teardown()
+                main.post { onPause(pause) }
+                return true
+            }
+            val close = texts.firstOrNull { WakePhrases.isClose(it) }
+            if (close != null) {
+                running = false
+                teardown()
+                main.post { onClose(close) }
+                return true
+            }
+            val match = texts.firstOrNull { WakePhrases.isWake(it) }
+            if (match != null) {
+                running = false
+                teardown()
+                main.post { onWake(match) }
+                return true
+            }
+            return false
+        }
+
         private val listener = object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
@@ -413,34 +459,18 @@ class JoyWakeService : Service() {
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
-            override fun onPartialResults(partialResults: Bundle?) {}
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                if (!running) return
+                // Standard recognizer partials can be a single leading syllable such as "พัก";
+                // only use complete results to avoid pausing on an unfinished word.
+            }
 
             override fun onResults(results: Bundle?) {
                 if (!running) return
-                val texts = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-                val pause = texts.firstOrNull { WakePhrases.isPause(it) }
-                if (pause != null) {
-                    running = false
-                    teardown()
-                    main.post { onPause(pause) }
-                    return
-                }
-                val close = texts.firstOrNull { WakePhrases.isClose(it) }
-                if (close != null) {
-                    running = false
-                    teardown()
-                    main.post { onClose(close) }
-                    return
-                }
-                val match = texts.firstOrNull { WakePhrases.isWake(it) }
-                if (match != null) {
-                    running = false
-                    teardown()
-                    main.post { onWake(match) }
-                    return
-                }
-                useEnglish = !useEnglish
-                schedule(160)
+                val texts = textsOf(results)
+                if (handleTexts(texts)) return
+                schedule(80)
             }
 
             override fun onError(error: Int) {
@@ -448,16 +478,27 @@ class JoyWakeService : Service() {
                 when (error) {
                     SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
                     SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
-                        useEnglish = !useEnglish
-                        schedule(180)
+                        if (!useEnglish) {
+                            thaiFailed = true
+                            useEnglish = true
+                        } else {
+                            englishFailed = true
+                            useEnglish = false
+                        }
+                        Log.w(TAG, "Wake language error=$error lang=$useEnglish")
+                        schedule(120)
                     }
-                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                        if (System.currentTimeMillis() - lastStart > 3500) useEnglish = !useEnglish
-                        schedule(80)
+                    SpeechRecognizer.ERROR_NO_MATCH,
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> schedule(50)
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> schedule(300)
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> schedule(1500)
+                    SpeechRecognizer.ERROR_NETWORK,
+                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                    SpeechRecognizer.ERROR_SERVER -> schedule(800)
+                    else -> {
+                        if (System.currentTimeMillis() - lastStart < 500) Log.d(TAG, "Wake error=$error")
+                        schedule(240)
                     }
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> schedule(350)
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> schedule(1600)
-                    else -> schedule(280)
                 }
             }
         }
