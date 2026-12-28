@@ -11,8 +11,8 @@ android {
         applicationId = "inc.fun.joyride.gemini"
         minSdk = 33
         targetSdk = 37
-        versionCode = 33
-        versionName = "0.3.0-live"
+        versionCode = 34
+        versionName = "0.3.1-live"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

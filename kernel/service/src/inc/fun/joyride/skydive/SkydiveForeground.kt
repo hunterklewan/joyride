@@ -57,7 +57,8 @@ class SkydiveForeground : Service() {
     private val settings by lazy { GeminiSettings(this) }
     private lateinit var screen: Rect
     private var peer: SkydivePeer? = null
-    private var voice: GeminiLiveVoice? = null
+    private var controls: ScreenOverlay? = null
+    private var narrator: GeminiLiveVoice? = null
     private var microphone: SessionMicrophone? = null
     internal val muted get() = microphone?.muted
     private var serial = 0L
@@ -122,7 +123,6 @@ class SkydiveForeground : Service() {
             screen = getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
             MainActivity.update(getString(R.string.connecting))
             StartWidget.refresh(this)
-            voice = GeminiLiveVoice(this).also { it.start(settings.apiKey, settings.model) }
             scope.launch {
                 if (!bridge.awaitReady(8000L)) {
                     if (active === this@SkydiveForeground) {
@@ -142,6 +142,20 @@ class SkydiveForeground : Service() {
                     return@launch
                 }
                 if (active !== this@SkydiveForeground) return@launch
+                controls = try {
+                    ScreenOverlay.create(this@SkydiveForeground,
+                        timing.getJSONObject("overlay").getLong("announcementMs"))
+                } catch (_: Exception) { null }
+                val voiceClient = GeminiLiveVoice(this@SkydiveForeground) { notice ->
+                    main.post {
+                        if (active === this@SkydiveForeground) {
+                            MainActivity.update(notice)
+                            controls?.announce(notice)
+                        }
+                    }
+                }
+                narrator = voiceClient
+                voiceClient.start(settings.apiKey, settings.model)
                 generation = ++serial
                 try {
                     bridge.keyEvent(KeyEvent.KEYCODE_HOME)
@@ -161,8 +175,15 @@ class SkydiveForeground : Service() {
     fun connected(voice: Boolean) {
         if (active !== this) return
         main.removeCallbacks(deadline)
-        if (voice) microphone?.connect() else MainActivity.update(getString(R.string.working))
         observe()
+        controls?.targetChanged(true)
+        controls?.connected(voice)
+        if (voice) {
+            microphone?.connect()
+            narrator?.speakLabel(getString(R.string.voice_session_started))
+        } else {
+            MainActivity.update(getString(R.string.working))
+        }
         Log.i("Joyride", "Connected in ${SystemClock.elapsedRealtime() - start} ms")
     }
 
@@ -184,6 +205,7 @@ class SkydiveForeground : Service() {
         screen = Rect(bounds)
         w = 0
         h = 0
+        controls?.targetChanged(true)
         peer?.resize(captureSize())
         interruptInput()
     }
@@ -218,7 +240,13 @@ class SkydiveForeground : Service() {
         if (method == "skydive_label") {
             val text = p.optString("text").trim()
             if (text.isEmpty()) return done(false)
-            voice?.speakLabel(text)
+            val shown = controls?.announce(text) == true
+            narrator?.speakLabel(text)
+            if (!shown) main.post {
+                if (active === this) runCatching {
+                    Toast.makeText(this@SkydiveForeground, text, Toast.LENGTH_SHORT).show()
+                }
+            }
             return done(true)
         }
         main.post {
@@ -236,13 +264,24 @@ class SkydiveForeground : Service() {
             val sy = screen.height().toFloat() / h
             val x = coord(p, "x", "from_x") * sx
             val y = coord(p, "y", "from_y") * sy
+            val ix = x.toInt().coerceIn(0, screen.width() - 1)
+            val iy = y.toInt().coerceIn(0, screen.height() - 1)
+            if (x < 0f || y < 0f || x >= screen.width() || y >= screen.height()) {
+                return@post done(false)
+            }
+            if (method == "press_key" || method == "type_text") controls?.dismissGreeting()
             when (method) {
-                "skydive_cursor" -> done(true)
-                "skydive_ink" -> done(true)
+                "skydive_cursor" -> {
+                    controls?.point(ix.toFloat(), iy.toFloat(), false, 100)
+                    done(true)
+                }
+                "skydive_ink" -> {
+                    val drawn = controls?.draw(p, w, h)
+                    done(drawn ?: true)
+                }
                 "click" -> {
-                    val ix = x.toInt().coerceIn(0, screen.width() - 1)
-                    val iy = y.toInt().coerceIn(0, screen.height() - 1)
                     val hold = p.optString("mouse_button") == "right"
+                    controls?.point(ix.toFloat(), iy.toFloat(), true)
                     scope.launch {
                         val ok = if (hold) bridge.swipe(ix, iy, ix, iy, 600)
                         else bridge.tap(ix, iy)
@@ -279,6 +318,7 @@ class SkydiveForeground : Service() {
         val id = p.optLong("gesture_id", -1)
         if (phase == "down") {
             if (id <= 0 || id <= lastDragId || dragId >= 0) return done(false)
+            controls?.point(ix.toFloat(), iy.toFloat(), true)
             lastDragId = id
             dragId = id
             dragStartX = ix
@@ -300,6 +340,7 @@ class SkydiveForeground : Service() {
         }
         if (phase == "move") {
             if (dragId < 0 || dragId != id) return done(false)
+            controls?.point(ix.toFloat(), iy.toFloat(), false, 80)
             dragX = ix
             dragY = iy
             main.removeCallbacks(dragWatchdog)
@@ -313,6 +354,7 @@ class SkydiveForeground : Service() {
         }
         if (phase == "up") {
             if (dragId < 0 || dragId != id) return done(false)
+            controls?.point(ix.toFloat(), iy.toFloat(), false, 80)
             val fallback = dragMoveFailed
             val startX = dragStartX
             val startY = dragStartY
@@ -334,7 +376,8 @@ class SkydiveForeground : Service() {
             val endY = coord(p, "to_y", "toY") * sy
             val ex = endX.toInt().coerceIn(0, screen.width() - 1)
             val ey = endY.toInt().coerceIn(0, screen.height() - 1)
-            if (endX < 0 || endY < 0) return done(false)
+            if (endX < 0 || endY < 0 || endX >= screen.width() || endY >= screen.height()) return done(false)
+            controls?.point(ex.toFloat(), ey.toFloat(), false, 200)
             scope.launch { done(bridge.swipe(ix, iy, ex, ey, 200)) }
             return
         }
@@ -348,7 +391,7 @@ class SkydiveForeground : Service() {
         val x = dragX
         val y = dragY
         dragId = -1
-        scope.launch { bridge.injectMotionEvent("UP", x, y) }
+        CoroutineScope(Dispatchers.IO).launch { bridge.injectMotionEvent("UP", x, y) }
     }
 
     private suspend fun pressKey(raw: String): Boolean {
@@ -437,8 +480,10 @@ class SkydiveForeground : Service() {
         runCatching { unregisterReceiver(locked) }
         peer?.close()
         peer = null
-        runCatching { voice?.shutdown() }
-        voice = null
+        runCatching { controls?.close() }
+        controls = null
+        runCatching { narrator?.shutdown() }
+        narrator = null
         microphone = null
         StartWidget.refresh(this)
         if (reason == null && count > 0) StartWidget.sessionCompleted(this)
@@ -457,7 +502,8 @@ class SkydiveForeground : Service() {
 
     override fun onDestroy() {
         end()
-        runCatching { voice?.shutdown() }
+        runCatching { narrator?.shutdown() }
+        runCatching { controls?.close() }
         scope.cancel()
         super.onDestroy()
     }

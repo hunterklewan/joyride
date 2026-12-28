@@ -85,4 +85,10 @@
     <string name="gemini_api_key_invalid">กรุณาใส่ Gemini API key</string>
     <string name="gemini_live_connecting">กำลังเชื่อมต่อเสียง Gemini 4 Live…</string>
     <string name="gemini_live_error">Gemini Live: %1$s</string>
+    <string name="gemini_voice_connecting">เสียง Gemini 4 Live: กำลังเชื่อมต่อ…</string>
+    <string name="gemini_voice_ready">เสียง Gemini 4 Live พร้อมแล้ว</string>
+    <string name="gemini_voice_error">เสียง Gemini Live ใช้ไม่ได้: %1$s</string>
+    <string name="gemini_voice_no_audio">Gemini Live ไม่ส่งเสียงกลับมา (ตรวจ key/โควตา/โมเดล)</string>
+    <string name="gemini_voice_audio_failed">เปิดลำโพงเล่นเสียงไม่สำเร็จ</string>
+    <string name="voice_session_started">เริ่มเซสชันแล้ว</string>
 </resources>

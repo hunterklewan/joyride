@@ -60,9 +60,9 @@ jobs:
       - name: Package APK and checksum
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/Joyride-Gemini-0.3.0-live-arm64.apk
-          (cd dist && sha256sum Joyride-Gemini-0.3.0-live-arm64.apk > Joyride-Gemini-0.3.0-live-arm64.apk.sha256)
-          (cd dist && sha256sum -c Joyride-Gemini-0.3.0-live-arm64.apk.sha256)
+          cp app/build/outputs/apk/release/app-release.apk dist/Joyride-Gemini-0.3.1-live-arm64.apk
+          (cd dist && sha256sum Joyride-Gemini-0.3.1-live-arm64.apk > Joyride-Gemini-0.3.1-live-arm64.apk.sha256)
+          (cd dist && sha256sum -c Joyride-Gemini-0.3.1-live-arm64.apk.sha256)
           ls -lh dist
 
       - name: Upload APK artifact
@@ -79,30 +79,31 @@ jobs:
           set -euo pipefail
           notes="$RUNNER_TEMP/notes.md"
           cat > "$notes" <<'EOF'
-          ## Joyride Gemini 0.3.0 Live
+          ## Joyride Gemini 0.3.1 Live
 
-          กลับมาใช้การทำงานหลักเป็น **OpenAI Skydive เหมือนเดิม** (ลงชื่อ ChatGPT, WebRTC, ส่งภาพหน้าจอ, สั่งงานมือถือ) และให้ **Gemini 4 Live (`gemini-4-live`)** เป็นเสียงพูดตอบเท่านั้น:
-          - ลบ MediaProjection/Screen consent และ Accessibility ออกทั้งหมด; ใช้ **Shizuku** จับภาพหน้าจอด้วย `screencap -p` แล้วส่งเป็นวิดีโอให้ OpenAI Skydive และสั่งแตะ/ปัด/พิมพ์/กดปุ่มด้วย `input` ผ่าน Shizuku
-          - OpenAI Skydive ยังเป็นสมองเลือกตำแหน่งกดจากภาพหน้าจอเหมือนเดิม; ทุกพิกเซลอ้างอิงภาพเต็มหน้าจอแล้วสเกลเป็นพิกัดจริงเพื่อ `input tap/swipe/keyevent/text`
-          - ข้อความ label/สถานะจาก Skydive ถูกส่งให้ Gemini 4 Live WebSocket (BidiGenerateContent) พูดเป็นเสียงไทย 24kHz ผ่าน AudioTrack
-          - หน้าตั้งค่าเก็บ Gemini API key (เข้ารหัส AndroidKeyStore) + สถานะ/อนุญาต Shizuku; ต้องลงชื่อ ChatGPT, ใส่ Gemini API key, อนุญาต Shizuku และมี OpenAI Skydive access
-          - รองรับ widget/quick settings เดิม, ปุ่ม mute, หยุดผ่าน notification
+          แก้บั๊กจาก 0.3.0:
+          - **คืนลูกศร/เคอร์เซอร์และข้อความ label ให้แสดงบนจอครบเหมือน Joyride เดิม** โดยใช้ overlay window (`TYPE_APPLICATION_OVERLAY`) ผ่านสิทธิ์ SYSTEM_ALERT_WINDOW ที่ Shizuku อนุญาตให้อัตโนมัติ — ไม่ต้องใช้ Accessibility หรือ MediaProjection ยังเหมือนเดิม
+          - **เสียง Gemini 4 Live แข็งแรงขึ้น**: เล่น PCM 24kHz ผ่าน AudioTrack แบบ prebuffer + คิวเสียง, เพิ่มเสียงทักทายเมื่อเชื่อมต่อ, เล่นต่อเนื่องไม่ตัดขาด, และแสดงสถานะ/ข้อความ error ของ Gemini บนแถบข้อความ (เช่น key ผิด/โควต้าหมด/ไม่ receives เสียง) เพื่อดูสาเหตุได้ทันที
+          - ข้อความ `skydive_label` จาก OpenAI Skydive แสดงบนแถบข้อความและส่งให้ Gemini 4 Live พูดเป็นภาษาไทย; ข้อความ error จะขึ้นบนจอด้วย
+          - OpenAI Skydive ยังเป็นสมองเลือกตำแหน่งแตะจากภาพหน้าจอ และใช้ Shizuku `screencap -p` + `input` ทั้งหมด (ไม่ต้องอนุญาตแคปจอ/Accessibility)
+          - แก้ไขพิกัดเคอร์เซอร์/แตะ: ใช้พิกัดภาพเต็มหน้าจอสเกลเป็นพิกัดจริง และแตะ/ปัด/พิมพ์ผ่าน Shizuku
 
           ### ติดตั้ง
-          - ไฟล์ `Joyride-Gemini-0.3.0-live-arm64.apk` เซ็นด้วยคีย์ถาวรของโปรเจกต์ (ติดตั้งทับ 0.2.2/0.2.3 ได้ ข้อมูลและสิทธิ์ Shizuku เดิมยังอยู่)
+          - ไฟล์ `Joyride-Gemini-0.3.1-live-arm64.apk` เซ็นด้วยคีย์ถาวรของโปรเจกต์ (ติดตั้งทับ 0.2.2/0.2.3/0.3.0 ได้ ข้อมูลและสิทธิ์ Shizuku เดิมยังอยู่)
           - package id `inc.fun.joyride.gemini`
-          - ต้องมีแอป Shizuku เปิดทำงานและอนุญาต Joyride, ChatGPT Pro ที่ใช้ Skydive ได้, และ Gemini API key จาก Google AI Studio
+          - ต้องมีแอป Shizuku เปิดทำงานและอนุญาต Joyride, ChatGPT Pro ที่ใช้ Skydive ได้, และ Gemini API key (`gemini-4-live`)
+          - หลังติดตั้ง หากยังไม่มีเสียง ให้ดูข้อความ error สีขาวบนแถบด้านบนหน้าจอเพื่อเช็กสาเหตุ (API key/โควตา/เน็ต/โมเดล)
 
           ### หมายเหตุ
-          - ตรวจสอบ `sha256sum -c Joyride-Gemini-0.3.0-live-arm64.apk.sha256` ก่อนติดตั้ง
-          - ยังไม่ได้ทดสอบบนอุปกรณ์จริงในรอบนี้; หากเสียง Gemini Live ไม่ดัง ลองเช็ก API key/โควตา Gemini และเน็ต
+          - ตรวจสอบ `sha256sum -c Joyride-Gemini-0.3.1-live-arm64.apk.sha256` ก่อนติดตั้ง
+          - รอบนี้ยังไม่ได้ทดสอบรันบนอุปกรณ์จริง; โปรดส่งข้อความ error บนหน้าจอ/พฤติกรรมมาให้ถ้ายังมีปัญหา
           EOF
-          tag="joyride-gemini-v0.3.0-live-$GITHUB_RUN_NUMBER"
+          tag="joyride-gemini-v0.3.1-live-$GITHUB_RUN_NUMBER"
           gh release create "$tag" \
-            dist/Joyride-Gemini-0.3.0-live-arm64.apk \
-            dist/Joyride-Gemini-0.3.0-live-arm64.apk.sha256 \
+            dist/Joyride-Gemini-0.3.1-live-arm64.apk \
+            dist/Joyride-Gemini-0.3.1-live-arm64.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --latest \
-            --title "Joyride Gemini 0.3.0 Live · OpenAI Skydive + Shizuku + Gemini 4 Live voice" \
+            --title "Joyride Gemini 0.3.1 Live · OpenAI Skydive + Shizuku + Gemini 4 Live voice" \
             --notes-file "$notes"
