@@ -33,13 +33,14 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
- * Lightweight always-ready wake controller. While waiting for "open joy"/"เปิดจอย" it
- * runs only local speech recognition; no OpenAI or Gemini network session exists, so
- * no Skydive/Gemini quota is consumed.
+ * Lightweight always-ready wake controller with just two states:
  *
- * "พักจอย"/"pause joy" pauses listening and releases the microphone while keeping the
- * notification so the user can tap "ฟังต่อ" to resume. "ปิดจอย"/"close joy" shuts down
- * the active session and this service completely, removing the notification.
+ * 1. Active: an OpenAI Skydive + Gemini Live session is running.
+ * 2. Paused/standby: that session is fully closed (no OpenAI/Gemini quota), while the
+ *    lightweight local command listener stays active for "เปิดจอย"/"ปิดจอย".
+ *
+ * "พักจอย"/"pause joy" closes the active session and returns to paused/standby listening.
+ * "ปิดจอย"/"close joy" also shuts down the standby listener and removes the notification.
  */
 class JoyWakeService : Service() {
     companion object {
@@ -90,7 +91,6 @@ class JoyWakeService : Service() {
             setArmed(context, false)
             current.value?.let { service ->
                 service.closing = true
-                service.pausedByUser = false
                 service.pauseListener()
                 service.stopSelf()
             }
@@ -104,7 +104,6 @@ class JoyWakeService : Service() {
     private var listener: StandbyListener? = null
     private var starting = false
     private var collecting = false
-    private var pausedByUser = false
     private var closing = false
     private var status: String = ""
 
@@ -121,7 +120,6 @@ class JoyWakeService : Service() {
             ACTION_STOP -> {
                 setArmed(this, false)
                 closing = true
-                pausedByUser = false
                 pauseListener()
                 SkydiveForeground.active?.end()
                 stopSelf()
@@ -132,7 +130,7 @@ class JoyWakeService : Service() {
                     when (action) {
                         ACTION_PAUSE -> pauseMic()
                         ACTION_RESUME -> resumeMic()
-                        ACTION_TOGGLE -> if (pausedByUser) resumeMic() else pauseMic()
+                        ACTION_TOGGLE -> if (SkydiveForeground.active != null) pauseMic() else resumeMic()
                     }
                 }
                 return START_NOT_STICKY
@@ -178,10 +176,9 @@ class JoyWakeService : Service() {
                         updateStatus("OpenAI Skydive กำลังทำงาน")
                     } else if (closing) {
                         Log.i(TAG, "Session ended while closing wake service")
-                    } else if (pausedByUser) {
-                        pauseListener()
-                        updateStatus(getString(R.string.joyride_mic_paused))
                     } else {
+                        // Pausing only closes the paid OpenAI/Gemini session; the local
+                        // listener immediately returns so voice commands keep working.
                         ensureStandby()
                         updateStatus(getString(R.string.joyride_standby))
                     }
@@ -194,14 +191,14 @@ class JoyWakeService : Service() {
 
     /** Restarts standby recognition quickly when the app returns to the foreground. */
     fun rearmFromForeground() {
-        if (current.value !== this || closing || pausedByUser || starting) return
+        if (current.value !== this || closing || starting) return
         if (SkydiveForeground.active != null) return
         pauseListener()
         ensureStandby()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (current.value === this && !closing && !pausedByUser &&
+        if (current.value === this && !closing &&
             SkydiveForeground.active == null && !starting) {
             pauseListener()
             ensureStandby()
@@ -210,7 +207,7 @@ class JoyWakeService : Service() {
     }
 
     private fun ensureStandby() {
-        if (current.value !== this || closing || pausedByUser) return
+        if (current.value !== this || closing) return
         if (starting || SkydiveForeground.active != null) return
         if (listener?.isRunning == true) return
         listener?.stop()
@@ -222,38 +219,35 @@ class JoyWakeService : Service() {
         ).also { it.start() }
     }
 
+    /** Pausing closes only the OpenAI/Gemini session; local voice standby keeps listening. */
     private fun pauseMic() {
-        pausedByUser = true
-        setArmed(this, false)
-        pauseListener()
-        SkydiveForeground.active?.end()
-        updateStatus(getString(R.string.joyride_mic_paused))
-        MainActivity.update(getString(R.string.joyride_mic_paused))
-    }
-
-    private fun resumeMic() {
         if (current.value !== this || closing) return
-        pausedByUser = false
         setArmed(this, true)
+        SkydiveForeground.active?.end()
         ensureStandby()
         updateStatus(getString(R.string.joyride_standby))
-        MainActivity.update(getString(R.string.joyride_standby))
+        MainActivity.update(getString(R.string.joyride_pause_ack))
+    }
+
+    /** Notification tap in paused/standby starts a fresh OpenAI session. */
+    private fun resumeMic() {
+        if (current.value !== this || closing) return
+        if (SkydiveForeground.active != null || starting) return
+        setArmed(this, true)
+        onWake("notification")
     }
 
     /** Called on the main thread by VoiceCloseDetector when the user says "พักจอย". */
     fun pauseFromVoice() {
         if (current.value !== this || closing) return
-        pausedByUser = true
-        setArmed(this, false)
-        pauseListener()
-        updateStatus(getString(R.string.joyride_mic_paused))
+        setArmed(this, true)
+        updateStatus(getString(R.string.joyride_standby))
         MainActivity.update(getString(R.string.joyride_pause_ack))
     }
 
     /** Called on the main thread by VoiceCloseDetector when the user says "ปิดจอย". */
     fun closeFromVoice() {
         closing = true
-        pausedByUser = false
         setArmed(this, false)
         pauseListener()
         stopSelf()
@@ -262,14 +256,18 @@ class JoyWakeService : Service() {
     private fun pauseFromStandby(phrase: String) {
         if (current.value !== this || closing) return
         Log.i(TAG, "Pause phrase: ${phrase.take(60)}")
-        pauseMic()
+        // The listener stopped itself before reporting the command; restart it so the
+        // user remains in paused/standby voice control with no quota in use.
+        setArmed(this, true)
+        ensureStandby()
+        updateStatus(getString(R.string.joyride_standby))
+        MainActivity.update(getString(R.string.joyride_pause_ack))
     }
 
     private fun closeFromStandby(phrase: String) {
         if (current.value !== this) return
         Log.i(TAG, "Close phrase: ${phrase.take(60)}")
         closing = true
-        pausedByUser = false
         setArmed(this, false)
         pauseListener()
         MainActivity.update(getString(R.string.joyride_sleep_ack))
@@ -282,7 +280,7 @@ class JoyWakeService : Service() {
     }
 
     private fun onWake(phrase: String) {
-        if (current.value !== this || closing || pausedByUser || starting || SkydiveForeground.active != null) return
+        if (current.value !== this || closing || starting || SkydiveForeground.active != null) return
         starting = true
         Log.i(TAG, "Wake phrase: ${phrase.take(60)}")
         pauseListener()
@@ -364,7 +362,8 @@ class JoyWakeService : Service() {
         val stop = PendingIntent.getService(this, 2,
             Intent(this, JoyWakeService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val toggleLabel = getString(if (pausedByUser) R.string.joyride_mic_resume else R.string.joyride_mic_pause)
+        val toggleLabel = getString(
+            if (SkydiveForeground.active != null) R.string.joyride_mic_pause else R.string.joyride_mic_resume)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.notification_cursor)
             .setContentTitle(getString(R.string.app_name))
