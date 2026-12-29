@@ -507,7 +507,9 @@ class JoyWakeService : Service() {
          */
         private fun failureDelay(baseMs: Long): Long {
             val now = SystemClock.uptimeMillis()
-            val quick = lastStart > 0L && now - lastStart < 2200L
+            // Normal silence timeouts take longer than this and must never build up a
+            // backoff; only rapid failure loops (e.g. blocked microphone) should slow down.
+            val quick = lastStart > 0L && now - lastStart < 700L
             if (quick) failures = (failures + 1).coerceAtMost(5) else failures = 0
             val factor = if (failures <= 1) 1L else 1L shl (failures - 1).coerceAtMost(4)
             return (baseMs * factor).coerceAtMost(12_000L)
