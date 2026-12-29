@@ -12,10 +12,12 @@ import org.webrtc.JavaI420Buffer
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoCapturer
 import org.webrtc.VideoFrame
+import java.nio.ByteBuffer
 
 /**
- * WebRTC video source backed only by Shizuku `screencap -p`. Each PNG is converted to an
- * I420 VideoFrame, so there is no MediaProjection consent or SurfaceTexture capture.
+ * WebRTC video source backed only by Shizuku `screencap`. The preferred path asks the shell
+ * helper for raw I420 frames (no PNG, no Bitmap), keeping capture close to the original
+ * MediaProjection frame rate. If raw capture is unavailable it falls back to `screencap -p`.
  */
 internal class ShizukuVideoCapturer(
     private val bridge: ShizukuBridge,
@@ -31,6 +33,9 @@ internal class ShizukuVideoCapturer(
     // Reused on the capture thread to avoid allocating a megabyte buffer every frame.
     private var pixels = IntArray(0)
     private var reusableScaled: Bitmap? = null
+    private var rawI420 = ByteArray(0)
+    private var rawFailures = 0
+    private var useRaw = true
     private val scalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val scaleRect = Rect()
 
@@ -58,8 +63,31 @@ internal class ShizukuVideoCapturer(
     private fun loop(obs: CapturerObserver?) {
         while (running) {
             val started = SystemClock.elapsedRealtime()
-            val targetW = width
-            val targetH = height
+            val targetW = even(width).coerceAtLeast(2)
+            val targetH = even(height).coerceAtLeast(2)
+            if (useRaw) {
+                val needed = targetW * targetH * 3 / 2
+                if (rawI420.size != needed) rawI420 = ByteArray(needed)
+                val captured = runCatching {
+                    kotlinx.coroutines.runBlocking {
+                        bridge.captureScreenI420(targetW, targetH, rawI420)
+                    }
+                }.getOrDefault(false)
+                if (!running) break
+                if (captured) {
+                    rawFailures = 0
+                    failures = 0
+                    if (canSend()) {
+                        val frame = runCatching { frameFromI420(rawI420, targetW, targetH) }.getOrNull()
+                        if (frame != null) runCatching { obs?.onFrameCaptured(frame) }
+                    }
+                    val spent = SystemClock.elapsedRealtime() - started
+                    if (spent < FRAME_MS) sleepQuietly(FRAME_MS - spent)
+                    continue
+                }
+                rawFailures++
+                if (rawFailures >= 3) useRaw = false
+            }
             val raw = runCatching {
                 kotlinx.coroutines.runBlocking { bridge.captureScreenBitmap(targetW, targetH) }
             }.getOrNull()
@@ -81,14 +109,34 @@ internal class ShizukuVideoCapturer(
                 if (frame != null) {
                     runCatching { obs?.onFrameCaptured(frame) }
                 }
-                raw.recycle()
-            } else {
-                raw.recycle()
             }
+            raw.recycle()
             val spent = SystemClock.elapsedRealtime() - started
-            if (spent < 80) sleepQuietly(80 - spent)
+            if (spent < FALLBACK_FRAME_MS) sleepQuietly(FALLBACK_FRAME_MS - spent)
         }
         obs?.onCapturerStopped()
+    }
+
+    private fun frameFromI420(data: ByteArray, w: Int, h: Int): VideoFrame {
+        val buffer = JavaI420Buffer.allocate(w, h)
+        val ySize = w * h
+        val uvW = w / 2
+        val uvH = h / 2
+        val uvSize = uvW * uvH
+        copyPlane(buffer.dataY, buffer.strideY, data, 0, w, h)
+        copyPlane(buffer.dataU, buffer.strideU, data, ySize, uvW, uvH)
+        copyPlane(buffer.dataV, buffer.strideV, data, ySize + uvSize, uvW, uvH)
+        return VideoFrame(buffer, 0, System.nanoTime())
+    }
+
+    private fun copyPlane(dst: ByteBuffer, dstStride: Int, src: ByteArray, offset: Int, w: Int, h: Int) {
+        var srcOffset = offset
+        for (row in 0 until h) {
+            dst.position(row * dstStride)
+            dst.put(src, srcOffset, w)
+            srcOffset += w
+        }
+        dst.position(0)
     }
 
     private fun convert(raw: Bitmap): VideoFrame {
@@ -156,5 +204,10 @@ internal class ShizukuVideoCapturer(
 
     private fun sleepQuietly(ms: Long) {
         try { Thread.sleep(ms) } catch (_: InterruptedException) { }
+    }
+
+    companion object {
+        private const val FRAME_MS = 33L
+        private const val FALLBACK_FRAME_MS = 80L
     }
 }

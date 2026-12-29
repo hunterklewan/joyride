@@ -183,7 +183,7 @@ class SkydiveForeground : Service() {
                                 }
                             }
                         },
-                    ).also { it.start() }
+                    )
                 }
                 generation = ++serial
                 try {
@@ -209,6 +209,9 @@ class SkydiveForeground : Service() {
         controls?.connected(voice)
         if (voice) {
             microphone?.connect()
+            // Start local pause/close listening only after the realtime session is up, so it
+            // never competes with the handshake or first responses.
+            closeDetector?.start()
             narrator?.speakLabel(getString(R.string.voice_session_started))
         } else {
             MainActivity.update(getString(R.string.working))

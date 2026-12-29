@@ -312,6 +312,33 @@ class ShizukuBridge(private val context: Context) {
         }
     }
 
+    /**
+     * Reads raw I420 straight from the shell capture helper into [out]. No PNG encode/decode,
+     * Bitmap, or per-frame color conversion in the app process.
+     */
+    suspend fun captureScreenI420(width: Int, height: Int, out: ByteArray): Boolean =
+        withContext(Dispatchers.IO) {
+            if (width <= 0 || height <= 0 || out.size != width * height * 3 / 2) {
+                return@withContext false
+            }
+            val service = activeServiceOrNull() ?: return@withContext false
+            withTimeoutOrNull(2200) {
+                runCatching {
+                    val readFd = service.captureScreenI420Pipe(width, height)
+                        ?: return@runCatching false
+                    ParcelFileDescriptor.AutoCloseInputStream(readFd).use { input ->
+                        var offset = 0
+                        while (offset < out.size) {
+                            val count = input.read(out, offset, out.size - offset)
+                            if (count <= 0) return@runCatching false
+                            offset += count
+                        }
+                        true
+                    }
+                }.onFailure { handleRemoteFailure(it) }.getOrDefault(false)
+            } ?: false
+        }
+
     suspend fun tap(x: Int, y: Int): Boolean = withContext(Dispatchers.IO) {
         val service = activeServiceOrNull() ?: return@withContext false
         withTimeoutOrNull(1800) {

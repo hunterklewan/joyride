@@ -14,4 +14,5 @@ interface IJoyrideShellService {
     String runAllowedCommand(in String[] args, int timeoutMs) = 8;
     String grantAllOwnPermissions() = 9;
     boolean injectMotionEvent(String action, int x, int y) = 10;
+    ParcelFileDescriptor captureScreenI420Pipe(int width, int height) = 11;
 }

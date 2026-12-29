@@ -56,6 +56,11 @@ internal class VoiceCloseDetector(
     fun start() {
         main.post {
             if (running) return@post
+            // Do not start a pipe thread / retry loop when the local model is missing.
+            if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                Log.w(TAG, "On-device speech recognition unavailable; active voice pause disabled")
+                return@post
+            }
             running = true
             triggered = false
             thaiUnavailable = false
@@ -63,12 +68,10 @@ internal class VoiceCloseDetector(
             failures = 0
             quickNoMatches = 0
             lastNoMatchAt = 0L
+            queue.clear()
             writer = Thread({ writeLoop() }, "JoyCloseAudioPipe").apply {
                 isDaemon = true
                 start()
-            }
-            if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
-                Log.w(TAG, "On-device speech recognition unavailable; active voice pause disabled")
             }
             startRecognizer()
         }
@@ -172,8 +175,12 @@ internal class VoiceCloseDetector(
         quickNoMatches = 0
         val language = currentLanguage()
         if (language == null) {
-            Log.w(TAG, "No supported on-device recognition language")
-            scheduleRestart(20_000)
+            Log.w(TAG, "No supported on-device recognition language; voice pause disabled")
+            triggered = true
+            running = false
+            queue.clear()
+            runCatching { writer?.interrupt() }
+            writer = null
             return
         }
         val engine = createRecognizer()
