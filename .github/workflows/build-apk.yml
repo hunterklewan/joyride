@@ -60,9 +60,9 @@ jobs:
       - name: Package APK and checksum
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/Joyride-Gemini-0.3.4-live-arm64.apk
-          (cd dist && sha256sum Joyride-Gemini-0.3.4-live-arm64.apk > Joyride-Gemini-0.3.4-live-arm64.apk.sha256)
-          (cd dist && sha256sum -c Joyride-Gemini-0.3.4-live-arm64.apk.sha256)
+          cp app/build/outputs/apk/release/app-release.apk dist/Joyride-Gemini-0.3.5-live-arm64.apk
+          (cd dist && sha256sum Joyride-Gemini-0.3.5-live-arm64.apk > Joyride-Gemini-0.3.5-live-arm64.apk.sha256)
+          (cd dist && sha256sum -c Joyride-Gemini-0.3.5-live-arm64.apk.sha256)
           ls -lh dist
 
       - name: Upload APK artifact
@@ -79,34 +79,33 @@ jobs:
           set -euo pipefail
           notes="$RUNNER_TEMP/notes.md"
           cat > "$notes" <<'EOF'
-          ## Joyride Gemini 0.3.4 Live
+          ## Joyride Gemini 0.3.5 Live
 
-          แก้ปัญหาพูด **พักจอย / ปิดจอย** แล้วไม่ทำงาน:
-          - standby เปลี่ยนมาใช้ SpeechRecognizer มาตรฐานของ Android แทนการบังคับ offline/on-device อย่างเดียว ทำให้จับภาษาไทยได้แม่นขึ้น
-          - รองรับคำพูดหลายรูปแบบทั้งไทยและอังกฤษ เช่น พักจอย / พักจอยก่อน / พักจอยนะ / pause joy / park joy / หยุดจอย / ปิดจอย / ปิดจอยก่อน / close joy / ปิดการทำงาน และตรวจ negation เช่น "ไม่ต้องปิดจอย" ว่าไม่ใช่คำสั่ง
-          - ระหว่างเซสชัน OpenAI ยังตรวจจับจากเสียงไมค์ที่ WebRTC อ่านอยู่ผ่าน pipe โดยไม่เปิดไมค์ซ้ำ และสลับเป็นภาษาอังกฤษอัตโนมัติถ้าเครื่องไม่มีภาษาไทย on-device
-          - ตรวจ partial result ระหว่างเซสชันเพื่อให้ตอบคำสั่งพัก/ปิดเร็วขึ้น
-          - **พักจอย / pause joy** = หยุดเซสชัน OpenAI + ปล่อยไมค์ให้พิมพ์เสียง แต่ยังมีแจ้งเตือนปุ่ม **ฟังต่อ**
+          แก้ปัญหาเสียงปลุก/พัก/ปิดจอยที่รายงานหลัง 0.3.4:
+          - **พูด "เปิดจอย" แล้วกลายเป็น "ปิดจอย"**: Thai ASR มักถอดเสียงเปิดจอยเป็นปิดจอย ตอนอยู่ใน standby จะถือคำว่า "ปิดจอย" แบบสั้นว่าเป็นคำปลุก และให้คำปลุกชนะคำปิดถ้าระบบได้ยินทั้งสองแบบ
+          - ระหว่างเซสชัน OpenAI การพูด "ปิดจอย" ยังปิดเซสชันได้ตามเดิม ถ้าต้องการปิด standby ให้พูด **"ปิดจอยเลย" / "ปิดการทำงาน" / "close joy"** หรือกด Stop บนแจ้งเตือน
+          - **ปลุกไม่ทำงานหลังพักไว้นาน/ออกจากแอป**: เพิ่ม watchdog ตรวจ recognizer ที่ค้างแล้วรีสตาร์ต, กัน callback เก่าด้วย generation token, ฟื้นตัวเองเมื่อกลับเข้าแอป (re-arm อัตโนมัติ), จำสถานะ armed ข้ามการถูกระบบฆ่า และใช้ START_STICKY
+          - **เครื่องช้าลง**: ลดการสร้าง/ทำลาย SpeechRecognizer รัว ๆ ทุก 50ms ใน standby และ VoiceCloseDetector, ใช้ segmented session ต่อเนื่องระหว่างเซสชัน, เพิ่ม exponential backoff เมื่อ error ซ้ำ, cache การ grant สิทธิ์ Shizuku, ลด allocation/ถอดรหัสภาพหน้าจอและ resample เสียงไมค์
+          - **พักจอย / pause joy** = หยุดเซสชัน OpenAI + ปล่อยไมค์ ยังมีแจ้งเตือนปุ่ม **ฟังต่อ**
           - **ปิดจอย / close joy** = ปิดทั้งเซสชันและ standby ปล่อยไมค์ ลบแจ้งเตือน ไม่กินโควตา
-          - ปุ่ม **พักไมค์ / ฟังต่อ** บนแจ้งเตือนยังใช้ได้เสมอ
 
-          การทำงานหลักยังเป็น OpenAI Skydive เหมือนเดิม (ChatGPT login, WebRTC, เลือกจุดแตะจากภาพหน้าจอ) ใช้ Shizuku จับภาพ `screencap -p` และสั่ง `input` โดยไม่ต้องอนุญาตแคปจอหรือ Accessibility และใช้ Gemini 4 Live (`gemini-4-live`) อ่าน label/สถานะเป็นเสียงพูดภาษาไทยเท่านั้น
+          การทำงานหลักยังเป็น OpenAI Skydive เหมือนเดิม (ChatGPT login, WebRTC, เลือกจุดแตะจากภาพหน้าจอ) ใช้ Shizuku จับภาพ `screencap` และสั่ง `input` โดยไม่ต้องอนุญาตแคปจอหรือ Accessibility และใช้ Gemini 4 Live (`gemini-4-live`) อ่าน label/สถานะเป็นเสียงพูดภาษาไทยเท่านั้น
 
           ### ติดตั้ง
-          - ไฟล์ `Joyride-Gemini-0.3.4-live-arm64.apk` เซ็นด้วยคีย์ถาวรของโปรเจกต์ ติดตั้งทับ 0.2.2 / 0.2.3 / 0.3.0 / 0.3.1 / 0.3.2 / 0.3.3 ได้ ข้อมูลและสิทธิ์ Shizuku เดิมยังอยู่
+          - ไฟล์ `Joyride-Gemini-0.3.5-live-arm64.apk` เซ็นด้วยคีย์ถาวรของโปรเจกต์ ติดตั้งทับ 0.2.2 / 0.2.3 / 0.3.0 / 0.3.1 / 0.3.2 / 0.3.3 / 0.3.4 ได้ ข้อมูลและสิทธิ์ Shizuku เดิมยังอยู่
           - package id `inc.fun.joyride.gemini`
           - ต้องมีแอป Shizuku ทำงานและอนุญาต Joyride, ChatGPT Pro ที่ใช้ Skydive ได้, และ Gemini API key จาก Google AI Studio
 
           ### หมายเหตุ
-          - ตรวจสอบ `sha256sum -c Joyride-Gemini-0.3.4-live-arm64.apk.sha256` ก่อนติดตั้ง
-          - ยังไม่ได้ทดสอบบนอุปกรณ์จริงในรอบนี้; หากคำสั่งเสียงยังไม่ติด ให้ลองดูว่าสถานะแจ้งเตือนเป็น standby และพูดใกล้ไมค์ชัด ๆ หรือใช้ปุ่มพักไมค์/Stop บนแจ้งเตือนได้ทันที
+          - ตรวจสอบ `sha256sum -c Joyride-Gemini-0.3.5-live-arm64.apk.sha256` ก่อนติดตั้ง
+          - ยังไม่ได้ทดสอบบนอุปกรณ์จริงในรอบนี้; หากเสียงปลุกยังไม่ติด ให้ลองดูว่าสถานะแจ้งเตือนเป็น standby และพูดใกล้ไมค์ชัด ๆ หรือใช้ปุ่มพักไมค์/Stop บนแจ้งเตือนได้ทันที
           EOF
-          tag="joyride-gemini-v0.3.4-live-$GITHUB_RUN_NUMBER"
+          tag="joyride-gemini-v0.3.5-live-$GITHUB_RUN_NUMBER"
           gh release create "$tag" \
-            dist/Joyride-Gemini-0.3.4-live-arm64.apk \
-            dist/Joyride-Gemini-0.3.4-live-arm64.apk.sha256 \
+            dist/Joyride-Gemini-0.3.5-live-arm64.apk \
+            dist/Joyride-Gemini-0.3.5-live-arm64.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --latest \
-            --title "Joyride Gemini 0.3.4 Live · Better Thai Voice Pause + OpenAI Skydive + Shizuku + Gemini 4 Live voice" \
+            --title "Joyride Gemini 0.3.5 Live · Reliable Voice Wake + Faster Standby + OpenAI Skydive + Shizuku + Gemini 4 Live voice" \
             --notes-file "$notes"

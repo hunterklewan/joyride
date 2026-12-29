@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -53,14 +54,40 @@ class JoyWakeService : Service() {
         private const val TAG = "JoyWake"
         private const val CHANNEL = "wake"
         private const val NOTIFICATION_ID = 2
+        private const val PREFS = "joywake"
+        private const val KEY_ARMED = "armed"
 
         fun start(context: Context) {
             val intent = Intent(context, JoyWakeService::class.java).setAction(ACTION_START)
             context.startForegroundService(intent)
         }
 
+        fun isArmed(context: Context): Boolean =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ARMED, false)
+
+        private fun setArmed(context: Context, armed: Boolean) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_ARMED, armed).apply()
+        }
+
+        /**
+         * Called when the app comes to the foreground. Re-arms a live standby listener so a
+         * stalled recognizer never leaves the user pressing Start again, and restores the
+         * standby service if the system killed it while it was armed.
+         */
+        fun resumeIfArmed(context: Context): Boolean {
+            val service = current.value
+            if (service != null) {
+                service.rearmFromForeground()
+                return true
+            }
+            if (!isArmed(context)) return false
+            return runCatching { start(context); true }.getOrDefault(false)
+        }
+
         /** Fully closes the standby listener and any active OpenAI session. */
         fun stop(context: Context) {
+            setArmed(context, false)
             current.value?.let { service ->
                 service.closing = true
                 service.pausedByUser = false
@@ -89,8 +116,10 @@ class JoyWakeService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        val action = intent?.action
+        when (action) {
             ACTION_STOP -> {
+                setArmed(this, false)
                 closing = true
                 pausedByUser = false
                 pauseListener()
@@ -100,20 +129,27 @@ class JoyWakeService : Service() {
             }
             ACTION_PAUSE, ACTION_RESUME, ACTION_TOGGLE -> {
                 if (current.value === this) {
-                    when (intent.action) {
+                    when (action) {
                         ACTION_PAUSE -> pauseMic()
                         ACTION_RESUME -> resumeMic()
                         ACTION_TOGGLE -> if (pausedByUser) resumeMic() else pauseMic()
                     }
-                    return START_NOT_STICKY
                 }
+                return START_NOT_STICKY
             }
         }
         if (current.value === this) {
+            closing = false
             ensureStandby()
-            return START_NOT_STICKY
+            return START_STICKY
         }
         if (current.value != null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        // A null intent means Android restarted the sticky service. Only resume it if the
+        // user had it armed; explicit close/pause always clears the flag.
+        if (action == null && !isArmed(this)) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -122,10 +158,13 @@ class JoyWakeService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } catch (e: Exception) {
             Log.w(TAG, "Could not enter wake foreground", e)
+            setArmed(this, false)
             stopSelf()
             return START_NOT_STICKY
         }
+        closing = false
         current.value = this
+        setArmed(this, true)
         updateStatus(getString(R.string.joyride_standby))
         MainActivity.update(getString(R.string.joyride_standby))
         StartWidget.refresh(this)
@@ -150,7 +189,24 @@ class JoyWakeService : Service() {
             }
         }
         ensureStandby()
-        return START_NOT_STICKY
+        return START_STICKY
+    }
+
+    /** Restarts standby recognition quickly when the app returns to the foreground. */
+    fun rearmFromForeground() {
+        if (current.value !== this || closing || pausedByUser || starting) return
+        if (SkydiveForeground.active != null) return
+        pauseListener()
+        ensureStandby()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (current.value === this && !closing && !pausedByUser &&
+            SkydiveForeground.active == null && !starting) {
+            pauseListener()
+            ensureStandby()
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun ensureStandby() {
@@ -168,6 +224,7 @@ class JoyWakeService : Service() {
 
     private fun pauseMic() {
         pausedByUser = true
+        setArmed(this, false)
         pauseListener()
         SkydiveForeground.active?.end()
         updateStatus(getString(R.string.joyride_mic_paused))
@@ -177,6 +234,7 @@ class JoyWakeService : Service() {
     private fun resumeMic() {
         if (current.value !== this || closing) return
         pausedByUser = false
+        setArmed(this, true)
         ensureStandby()
         updateStatus(getString(R.string.joyride_standby))
         MainActivity.update(getString(R.string.joyride_standby))
@@ -186,6 +244,7 @@ class JoyWakeService : Service() {
     fun pauseFromVoice() {
         if (current.value !== this || closing) return
         pausedByUser = true
+        setArmed(this, false)
         pauseListener()
         updateStatus(getString(R.string.joyride_mic_paused))
         MainActivity.update(getString(R.string.joyride_pause_ack))
@@ -195,6 +254,7 @@ class JoyWakeService : Service() {
     fun closeFromVoice() {
         closing = true
         pausedByUser = false
+        setArmed(this, false)
         pauseListener()
         stopSelf()
     }
@@ -210,6 +270,7 @@ class JoyWakeService : Service() {
         Log.i(TAG, "Close phrase: ${phrase.take(60)}")
         closing = true
         pausedByUser = false
+        setArmed(this, false)
         pauseListener()
         MainActivity.update(getString(R.string.joyride_sleep_ack))
         stopSelf()
@@ -281,6 +342,7 @@ class JoyWakeService : Service() {
     }
 
     private fun updateStatus(text: String) {
+        if (status == text) return
         status = text
         if (current.value !== this) return
         val manager = getSystemService(NotificationManager::class.java) ?: return
@@ -324,7 +386,7 @@ class JoyWakeService : Service() {
         super.onDestroy()
     }
 
-    /** Local microphone listener used only while standby; runs no cloud queries. */
+    /** Standby microphone listener: local speech commands only, no OpenAI/Gemini quota. */
     private class StandbyListener(
         private val context: Context,
         private val onWake: (String) -> Unit,
@@ -335,10 +397,15 @@ class JoyWakeService : Service() {
         private var recognizer: SpeechRecognizer? = null
         private var running = false
         private var restart: Runnable? = null
+        private var watchdog: Runnable? = null
+        private var endGuard: Runnable? = null
+        private var generation = 0
         private var useEnglish = false
         private var thaiFailed = false
         private var englishFailed = false
         private var lastStart = 0L
+        private var failures = 0
+        private var gotResult = false
 
         val isRunning get() = running
 
@@ -346,6 +413,7 @@ class JoyWakeService : Service() {
             main.post {
                 if (running) return@post
                 running = true
+                failures = 0
                 startRecognizer()
             }
         }
@@ -369,12 +437,11 @@ class JoyWakeService : Service() {
             teardown()
             val language = currentLanguage()
             if (language == null) {
-                schedule(2500)
+                schedule(15_000)
                 return
             }
             val engine = try {
-                // Use the system recognizer (the same approach as the original wake mode).
-                // It has much broader Thai language support than forcing the offline/on-device model.
+                // The system recognizer has much broader Thai support than forcing offline.
                 if (SpeechRecognizer.isRecognitionAvailable(context)) {
                     SpeechRecognizer.createSpeechRecognizer(context)
                 } else if (SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
@@ -383,11 +450,12 @@ class JoyWakeService : Service() {
             } catch (_: Exception) { null }
             if (engine == null) {
                 Log.w(TAG, "No speech recognizer available")
-                schedule(1500)
+                schedule(failureDelay(1500))
                 return
             }
+            val gen = generation
             recognizer = engine
-            engine.setRecognitionListener(listener)
+            engine.setRecognitionListener(listenerFor(gen))
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
@@ -396,18 +464,26 @@ class JoyWakeService : Service() {
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             }
             try {
-                lastStart = System.currentTimeMillis()
+                lastStart = SystemClock.uptimeMillis()
+                gotResult = false
                 Log.d(TAG, "Standby listen lang=$language")
+                armWatchdog(gen)
                 engine.startListening(intent)
             } catch (e: Exception) {
                 Log.w(TAG, "Wake recognizer start failed", e)
-                schedule(500)
+                schedule(failureDelay(500))
             }
         }
 
+        /** Increments the generation so late callbacks from a destroyed engine are ignored. */
         private fun teardown() {
+            generation++
             restart?.let { main.removeCallbacks(it) }
             restart = null
+            watchdog?.let { main.removeCallbacks(it) }
+            watchdog = null
+            endGuard?.let { main.removeCallbacks(it) }
+            endGuard = null
             runCatching { recognizer?.cancel() }
             runCatching { recognizer?.destroy() }
             recognizer = null
@@ -424,57 +500,100 @@ class JoyWakeService : Service() {
             main.postDelayed(task, delayMs)
         }
 
+        /**
+         * Short silence errors used to restart the cloud recognizer every 50 ms, which burned
+         * CPU/battery and made the whole device sluggish. Retries now back off exponentially
+         * only when the recognizer fails quickly over and over.
+         */
+        private fun failureDelay(baseMs: Long): Long {
+            val now = SystemClock.uptimeMillis()
+            val quick = lastStart > 0L && now - lastStart < 2200L
+            if (quick) failures = (failures + 1).coerceAtMost(5) else failures = 0
+            val factor = if (failures <= 1) 1L else 1L shl (failures - 1).coerceAtMost(4)
+            return (baseMs * factor).coerceAtMost(12_000L)
+        }
+
+        private fun armWatchdog(gen: Int) {
+            watchdog?.let { main.removeCallbacks(it) }
+            val task = Runnable {
+                watchdog = null
+                if (running && gen == generation) {
+                    Log.w(TAG, "Wake recognizer stalled; restarting")
+                    failures = 0
+                    schedule(120)
+                }
+            }
+            watchdog = task
+            main.postDelayed(task, 12_000L)
+        }
+
+        private fun armEndGuard(gen: Int) {
+            endGuard?.let { main.removeCallbacks(it) }
+            val task = Runnable {
+                endGuard = null
+                if (running && gen == generation && !gotResult) {
+                    Log.d(TAG, "Wake recognizer produced no result after speech; restarting")
+                    failures = 0
+                    schedule(120)
+                }
+            }
+            endGuard = task
+            main.postDelayed(task, 5000L)
+        }
+
+        private fun clearEndGuard() {
+            endGuard?.let { main.removeCallbacks(it) }
+            endGuard = null
+        }
+
         private fun textsOf(bundle: Bundle?): List<String> =
             bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
 
-        private fun handleTexts(texts: List<String>): Boolean {
-            val pause = texts.firstOrNull { WakePhrases.isPause(it) }
-            if (pause != null) {
-                running = false
-                teardown()
-                main.post { onPause(pause) }
-                return true
-            }
-            val close = texts.firstOrNull { WakePhrases.isClose(it) }
-            if (close != null) {
-                running = false
-                teardown()
-                main.post { onClose(close) }
-                return true
-            }
-            val match = texts.firstOrNull { WakePhrases.isWake(it) }
-            if (match != null) {
-                running = false
-                teardown()
-                main.post { onWake(match) }
-                return true
-            }
-            return false
-        }
-
-        private val listener = object : RecognitionListener {
+        private fun listenerFor(gen: Int) = object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
 
+            override fun onEndOfSpeech() {
+                if (!running || gen != generation) return
+                armEndGuard(gen)
+            }
+
             override fun onPartialResults(partialResults: Bundle?) {
-                if (!running) return
-                // Standard recognizer partials can be a single leading syllable such as "พัก";
-                // only use complete results to avoid pausing on an unfinished word.
+                // Standard recognizer partials can be one leading syllable such as "พัก";
+                // only complete results are used to avoid false pause/wake triggers.
             }
 
             override fun onResults(results: Bundle?) {
-                if (!running) return
+                if (!running || gen != generation) return
+                gotResult = true
+                clearEndGuard()
                 val texts = textsOf(results)
-                if (handleTexts(texts)) return
-                schedule(80)
+                val command = WakePhrases.matchStandby(texts)
+                if (command != null) {
+                    running = false
+                    teardown()
+                    Log.i(TAG, "Standby ${command.action}: ${command.phrase.take(60)}")
+                    main.post {
+                        when (command.action) {
+                            WakePhrases.Action.WAKE -> onWake(command.phrase)
+                            WakePhrases.Action.PAUSE -> onPause(command.phrase)
+                            WakePhrases.Action.CLOSE -> onClose(command.phrase)
+                        }
+                    }
+                    return
+                }
+                if (texts.isNotEmpty()) Log.d(TAG, "Heard: ${texts.first().take(80)}")
+                failures = 0
+                schedule(250)
             }
 
             override fun onError(error: Int) {
-                if (!running) return
+                if (!running || gen != generation) return
+                gotResult = true
+                clearEndGuard()
                 when (error) {
                     SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
                     SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
@@ -486,18 +605,27 @@ class JoyWakeService : Service() {
                             useEnglish = false
                         }
                         Log.w(TAG, "Wake language error=$error lang=$useEnglish")
-                        schedule(120)
+                        failures = 0
+                        schedule(150)
                     }
                     SpeechRecognizer.ERROR_NO_MATCH,
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> schedule(50)
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> schedule(300)
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> schedule(1500)
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                        val delay = failureDelay(300)
+                        Log.d(TAG, "Wake no-match error=$error retry=${delay}ms")
+                        schedule(delay)
+                    }
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> schedule(failureDelay(700))
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                        Log.w(TAG, "Wake microphone permission missing")
+                        schedule(failureDelay(3000))
+                    }
                     SpeechRecognizer.ERROR_NETWORK,
                     SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
-                    SpeechRecognizer.ERROR_SERVER -> schedule(800)
+                    SpeechRecognizer.ERROR_SERVER -> schedule(failureDelay(900))
                     else -> {
-                        if (System.currentTimeMillis() - lastStart < 500) Log.d(TAG, "Wake error=$error")
-                        schedule(240)
+                        val delay = failureDelay(500)
+                        Log.d(TAG, "Wake error=$error retry=${delay}ms")
+                        schedule(delay)
                     }
                 }
             }

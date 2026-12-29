@@ -518,6 +518,11 @@ class MainActivity : ComponentActivity() {
         visible.value = this
         bridge.refreshAndAutoBind()
         refresh()
+        if (page == Page.HOME && !pendingStart && login.signedIn && gemini.isConfigured) {
+            // Entering the app should never require pressing Start again, and it gives a
+            // stalled standby recognizer a fresh session while the app is in the foreground.
+            JoyWakeService.resumeIfArmed(this)
+        }
         if (widgetStart) {
             widgetStart = false
             if (page == Page.HOME && !live && !pendingStart) {

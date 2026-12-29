@@ -57,6 +57,7 @@ class ShizukuBridge(private val context: Context) {
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val autoGrantInFlight = AtomicBoolean(false)
     private val lastAutoGrantMs = AtomicLong(0L)
+    private val lastOwnGrantOkMs = AtomicLong(0L)
 
     private var shellService: IJoyrideShellService? = null
     private var isBinding = false
@@ -246,12 +247,25 @@ class ShizukuBridge(private val context: Context) {
     }
 
     suspend fun ensureOwnPermissions(): Boolean = withContext(Dispatchers.IO) {
-        val service = activeServiceOrNull() ?: return@withContext false
-        runCatching {
-            withTimeoutOrNull(3000) { service.grantAllOwnPermissions() }
-        }.onFailure { handleRemoteFailure(it) }
-        context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+        val micGranted = context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+        val overlayGranted = Settings.canDrawOverlays(context)
+        // Each grant runs several shell commands. Avoid repeating that on every wake when
+        // the important permissions are already in place.
+        if (micGranted && overlayGranted &&
+            SystemClock.elapsedRealtime() - lastOwnGrantOkMs.get() < 5 * 60_000L) {
+            return@withContext true
+        }
+        val service = activeServiceOrNull() ?: return@withContext false
+        val result = runCatching {
+            withTimeoutOrNull(3000) { service.grantAllOwnPermissions() }
+        }.onFailure { handleRemoteFailure(it) }.getOrNull()
+        val granted = context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted && (result?.startsWith("OK") == true || Settings.canDrawOverlays(context))) {
+            lastOwnGrantOkMs.set(SystemClock.elapsedRealtime())
+        }
+        granted
     }
 
     private fun activeServiceOrNull(): IJoyrideShellService? {
@@ -263,7 +277,7 @@ class ShizukuBridge(private val context: Context) {
         return null
     }
 
-    suspend fun captureScreenBitmap(): Bitmap? = withContext(Dispatchers.IO) {
+    suspend fun captureScreenBitmap(maxWidth: Int = 0, maxHeight: Int = 0): Bitmap? = withContext(Dispatchers.IO) {
         val service = activeServiceOrNull() ?: return@withContext null
         withTimeoutOrNull(2200) {
             runCatching {
@@ -278,7 +292,22 @@ class ShizukuBridge(private val context: Context) {
                     }
                     out.toByteArray()
                 }
-                if (bytes.size < 128) null else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                if (bytes.size < 128) return@runCatching null
+                val options = BitmapFactory.Options()
+                if (maxWidth > 0 && maxHeight > 0) {
+                    options.inJustDecodeBounds = true
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                    var sample = 1
+                    while (options.outWidth > 0 && options.outHeight > 0 &&
+                        options.outWidth / (sample * 2) >= maxWidth &&
+                        options.outHeight / (sample * 2) >= maxHeight) {
+                        sample *= 2
+                    }
+                    options.inJustDecodeBounds = false
+                    options.inSampleSize = sample
+                    options.inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
             }.onFailure { handleRemoteFailure(it) }.getOrNull()
         }
     }
@@ -394,6 +423,7 @@ class ShizukuBridge(private val context: Context) {
                 val service = shellService ?: return@launch
                 val result = withTimeoutOrNull(12_000) { service.grantAllOwnPermissions() }
                 if (result != null && !result.startsWith("NO")) {
+                    if (result.startsWith("OK")) lastOwnGrantOkMs.set(SystemClock.elapsedRealtime())
                     _permissionRevision.value = System.currentTimeMillis()
                 }
             } catch (e: Throwable) {

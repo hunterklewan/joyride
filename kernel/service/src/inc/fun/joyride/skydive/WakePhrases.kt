@@ -59,11 +59,55 @@ internal object WakePhrases {
         "หยุดทำงาน", "พอก่อน", "พอแล้ว", "พัก",
     )
 
+    // Thai speech recognizers frequently transcribe "เปิดจอย" (open joy) as "ปิดจอย"
+    // (close joy) because the two vowels sound almost identical in fast, short speech.
+    // These bare forms are therefore ambiguous while Joyride is already in standby:
+    // treating them as close would make waking impossible for Thai speakers.
+    private val ambiguousOpenClose = setOf(
+        "ปิดจอย", "ปิดจอยด์", "ปิดจอยน์", "ปิดจอยย์", "ปิดจอยท์", "ปิดจอยล์",
+        "ปิดจ้อย", "ปิดใจ", "ปีดจอย",
+    )
+
+    enum class Action { WAKE, PAUSE, CLOSE }
+
+    data class Command(val action: Action, val phrase: String)
+
     fun isWake(raw: String): Boolean = matches(normalize(raw), wakeAliases)
 
     fun isPause(raw: String): Boolean = matches(normalize(raw), pauseAliases)
 
     fun isClose(raw: String): Boolean = matches(normalize(raw), closeAliases)
+
+    fun isAmbiguousOpenClose(raw: String): Boolean = normalize(raw) in ambiguousOpenClose
+
+    /**
+     * Resolves the recognizer's candidate list while in standby. Wake candidates win over
+     * close candidates (the recognizer can return both spellings), and bare ambiguous Thai
+     * "close joy" forms are treated as the wake phrase they are most often meant to be.
+     * Explicit close phrases ("ปิดจอยเลย", "ปิดการทำงาน", "close joy") still close standby,
+     * and the notification Stop action is always available.
+     */
+    fun matchStandby(texts: List<String>): Command? {
+        val pause = texts.firstOrNull { isPause(it) }
+        if (pause != null) return Command(Action.PAUSE, pause)
+        val wake = texts.firstOrNull { isWake(it) }
+        if (wake != null) return Command(Action.WAKE, wake)
+        val close = texts.firstOrNull { isClose(it) }
+        if (close != null) {
+            return if (isAmbiguousOpenClose(close)) Command(Action.WAKE, close)
+            else Command(Action.CLOSE, close)
+        }
+        return null
+    }
+
+    /** Resolves candidate phrases during an active session: pause takes priority over close. */
+    fun matchActive(texts: List<String>): Command? {
+        val pause = texts.firstOrNull { isPause(it) }
+        if (pause != null) return Command(Action.PAUSE, pause)
+        val close = texts.firstOrNull { isClose(it) }
+        if (close != null) return Command(Action.CLOSE, close)
+        return null
+    }
 
     private fun normalize(raw: String): String {
         var text = raw.lowercase(Locale.ROOT)

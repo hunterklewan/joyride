@@ -2,6 +2,9 @@ package inc.`fun`.joyride.skydive
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import android.os.SystemClock
 import inc.`fun`.joyride.shizuku.ShizukuBridge
 import org.webrtc.CapturerObserver
@@ -25,6 +28,11 @@ internal class ShizukuVideoCapturer(
     @Volatile private var height = 1170
     @Volatile private var failures = 0
     private var thread: Thread? = null
+    // Reused on the capture thread to avoid allocating a megabyte buffer every frame.
+    private var pixels = IntArray(0)
+    private var reusableScaled: Bitmap? = null
+    private val scalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val scaleRect = Rect()
 
     override fun initialize(
         surfaceTextureHelper: SurfaceTextureHelper?,
@@ -50,8 +58,10 @@ internal class ShizukuVideoCapturer(
     private fun loop(obs: CapturerObserver?) {
         while (running) {
             val started = SystemClock.elapsedRealtime()
+            val targetW = width
+            val targetH = height
             val raw = runCatching {
-                kotlinx.coroutines.runBlocking { bridge.captureScreenBitmap() }
+                kotlinx.coroutines.runBlocking { bridge.captureScreenBitmap(targetW, targetH) }
             }.getOrNull()
             if (!running) break
             if (raw == null) {
@@ -85,11 +95,16 @@ internal class ShizukuVideoCapturer(
         val w = even(width).coerceAtLeast(2)
         val h = even(height).coerceAtLeast(2)
         val scaled = if (raw.width == w && raw.height == h) raw else {
-            Bitmap.createScaledBitmap(raw, w, h, true)
+            val target = reusableScaled?.takeIf { !it.isRecycled && it.width == w && it.height == h }
+                ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { reusableScaled = it }
+            scaleRect.set(0, 0, w, h)
+            Canvas(target).drawBitmap(raw, null, scaleRect, scalePaint)
+            target
         }
-        val pixels = IntArray(w * h)
-        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
-        if (scaled !== raw) scaled.recycle()
+        val count = w * h
+        if (pixels.size < count) pixels = IntArray(count)
+        val px = pixels
+        scaled.getPixels(px, 0, w, 0, 0, w, h)
         val buffer = JavaI420Buffer.allocate(w, h)
         val yBuf = buffer.dataY
         val uBuf = buffer.dataU
@@ -99,7 +114,7 @@ internal class ShizukuVideoCapturer(
         val strideV = buffer.strideV
         for (row in 0 until h) {
             for (col in 0 until w) {
-                val c = pixels[row * w + col]
+                val c = px[row * w + col]
                 val r = (c shr 16) and 0xff
                 val g = (c shr 8) and 0xff
                 val b = c and 0xff
