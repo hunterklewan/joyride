@@ -136,10 +136,11 @@ class JoyrideShellUserService : IJoyrideShellService.Stub {
                 val yPlane = planeY
                 val uPlane = planeU
                 val vPlane = planeV
-                process = ProcessBuilder("screencap")
-                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                val proc = ProcessBuilder("screencap")
+                    .redirectErrorStream(false)
                     .start()
-                val input = java.io.BufferedInputStream(process.inputStream, 1 shl 16)
+                process = proc
+                val input = java.io.BufferedInputStream(proc.inputStream, 1 shl 16)
                 val header = ByteArray(16)
                 if (!readFully(input, header, 16)) throw IllegalStateException("short header")
                 val sw = le32(header, 0)
@@ -186,8 +187,8 @@ class JoyrideShellUserService : IJoyrideShellService.Stub {
                     }
                 }
                 runCatching { input.close() }
-                process.waitFor(120, TimeUnit.MILLISECONDS)
-                if (process.isAlive) runCatching { process.destroy() }
+                runCatching { proc.waitFor(120, TimeUnit.MILLISECONDS) }
+                if (proc.isAlive) runCatching { proc.destroy() }
                 ParcelFileDescriptor.AutoCloseOutputStream(writeFd).use { rawOut ->
                     val out = BufferedOutputStream(rawOut, 65_536)
                     out.write(yPlane)
