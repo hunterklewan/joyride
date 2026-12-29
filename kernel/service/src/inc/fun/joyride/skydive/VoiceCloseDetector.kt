@@ -51,6 +51,7 @@ internal class VoiceCloseDetector(
     private var lastStart = 0L
     private var failures = 0
     private var quickNoMatches = 0
+    private var lastNoMatchAt = 0L
 
     fun start() {
         main.post {
@@ -61,6 +62,7 @@ internal class VoiceCloseDetector(
             englishUnavailable = false
             failures = 0
             quickNoMatches = 0
+            lastNoMatchAt = 0L
             writer = Thread({ writeLoop() }, "JoyCloseAudioPipe").apply {
                 isDaemon = true
                 start()
@@ -166,6 +168,8 @@ internal class VoiceCloseDetector(
         teardownRecognizer()
         queue.clear()
         lastStart = SystemClock.uptimeMillis()
+        lastNoMatchAt = 0L
+        quickNoMatches = 0
         val language = currentLanguage()
         if (language == null) {
             Log.w(TAG, "No supported on-device recognition language")
@@ -323,6 +327,7 @@ internal class VoiceCloseDetector(
         override fun onBeginningOfSpeech() {
             if (running && gen == generation) {
                 quickNoMatches = 0
+                lastNoMatchAt = 0L
                 clearResultCheck()
                 armWatchdog(gen)
             }
@@ -336,6 +341,8 @@ internal class VoiceCloseDetector(
 
         override fun onPartialResults(partialResults: Bundle?) {
             if (!running || triggered || gen != generation) return
+            quickNoMatches = 0
+            lastNoMatchAt = 0L
             clearResultCheck()
             armWatchdog(gen)
             if (handleTexts(textsOf(partialResults))) return
@@ -348,6 +355,7 @@ internal class VoiceCloseDetector(
             if (texts.isNotEmpty()) Log.d(TAG, "Heard (pipe): ${texts.first().take(80)}")
             failures = 0
             quickNoMatches = 0
+            lastNoMatchAt = 0L
             armWatchdog(gen)
             armResultCheck(gen)
         }
@@ -371,9 +379,15 @@ internal class VoiceCloseDetector(
                     // Keep the segmented session alive instead of tearing it down on every
                     // silence. Only back off if an engine returns errors in a tight loop.
                     val now = SystemClock.uptimeMillis()
-                    if (now - lastStart < 700L) quickNoMatches++ else quickNoMatches = 0
+                    if (lastNoMatchAt > 0L && now - lastNoMatchAt < 700L) {
+                        quickNoMatches++
+                    } else {
+                        quickNoMatches = 1
+                    }
+                    lastNoMatchAt = now
                     if (quickNoMatches >= 3) {
                         quickNoMatches = 0
+                        lastNoMatchAt = 0L
                         scheduleRestart(failureDelay(400))
                     } else {
                         armWatchdog(gen)
